@@ -331,23 +331,14 @@ async function resetPage() {
 
 // ---------------------------------------------------------------- family
 
-function familySwitch(families, view) {
-  const show = (familyId) => () => attempt(async () => { await api("PUT", "me/view", { familyId }); await refresh(); });
-  return families.length > 1 &&
-    h("div", { class: "switch", role: "group", "aria-label": "Show" },
-      [{ id: null, name: "Everyone" }, ...families].map((f) =>
-        h("button", { type: "button", "aria-pressed": String(f.id === view), onclick: show(f.id) }, f.name)));
-}
-
 async function familyPage() {
-  const { families, view, members } = await api("GET", "family");
+  const { families, members } = await api("GET", "family");
   const daysAway = (m) => nextBirthday(m)?.days ?? Infinity;
   members.sort((a, b) => daysAway(a) - daysAway(b) || a.name.localeCompare(b.name));
 
   return ["Family", [
     h("h1", {}, "Family"),
     h("p", { class: "lead" }, "Next birthday first."),
-    familySwitch(families, view),
     h("ul", { class: "gifts" }, members.map((m) => {
       const own = m.id === me.id;
       return h("li", {},
@@ -610,15 +601,14 @@ function readyTab(gifts, given, occasions) {
 
 // Checks off everyone you have a Christmas gift ready for.
 async function christmasTab(gifts) {
-  const { families, view, members } = await api("GET", "family");
+  const { members } = await api("GET", "family");
   const start = christmasSeasonStart();
   const ready = gifts.filter((g) => g.occasion === "Christmas" && g.delivered && (!g.givenAt || g.givenAt >= start));
   const people = members.filter((m) => m.id !== me.id).map((m) => ({ ...m, gifts: ready.filter((g) => g.owner.id === m.id) }));
   const done = people.filter((p) => p.gifts.length).length;
-  if (!people.length) return [familySwitch(families, view), h("div", { class: "empty" }, h("p", {}, "Nobody else is here yet."))];
+  if (!people.length) return [h("div", { class: "empty" }, h("p", {}, "Nobody else is here yet."))];
 
   return [
-    familySwitch(families, view),
     h("section", {},
       h("h2", {}, done === people.length ? "Everyone has a gift" : `${done} of ${plural(people.length, "person", "people")} covered`),
       h("ul", { class: "items checklist" }, people.map((p) =>

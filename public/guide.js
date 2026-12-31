@@ -44,8 +44,8 @@ export const GUIDE = [
   },
   {
     title: "If you're in more than one family",
-    steps: ["On the [Family](/) page, use the buttons at the top to show everyone or one family at a time."],
-    note: "People only see those they share a family with. To join another family, open its invite link and log in with the account you already have.",
+    steps: ["The [Family](/) page shows everyone from all your families. People only see those they share a family with."],
+    note: "To join another family, open its invite link and log in with the account you already have.",
   },
   {
     title: "If you forget your password",

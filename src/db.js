@@ -43,7 +43,7 @@ export const MIGRATIONS = [
    CREATE INDEX items_reserved ON items(reserved_by);`,
 
   // Several families on one site. Everyone already here goes into one family,
-  // which keeps the existing invite link.
+  // which keeps the existing invite link. (view_family_id is no longer used.)
   `CREATE TABLE families (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      name TEXT NOT NULL,

@@ -57,8 +57,8 @@ must pass on the original `Host` header and set `X-Forwarded-Proto`.
 ### More than one family
 
 The organizer adds families in Settings, and each has its own invite link.
-People only see those they share a family with. Someone in several families
-gets a switch on the Family page to view one or everyone. To put a person in
+People only see those they share a family with, and someone in several families
+sees everyone in them. To put a person in
 another family, tick it next to their name in Settings, or send them that
 family's invite link and they can join with the account they have.
 

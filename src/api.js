@@ -85,7 +85,6 @@ const ROUTES = [
   ["POST", /^\/api\/items\/(\d+)\/not-given$/, undoGiven, "member"],
   ["GET", /^\/api\/items\/(\d+)\/bought$/, checkBought, "member"],
   ["GET", /^\/api\/gifts$/, getGifts, "member"],
-  ["PUT", /^\/api\/me\/view$/, setView, "member"],
   ["POST", /^\/api\/invite\/lookup$/, lookupInvite, "anyone"],
   ["POST", /^\/api\/invite\/join$/, joinFamily, "member"],
   ["GET", /^\/api\/organizer$/, getOrganizer, "admin"],
@@ -365,15 +364,6 @@ function joinFamily({ db, body, me }) {
   return {};
 }
 
-// Remembers which family someone is looking at; null means everyone.
-function setView({ db, body, me }) {
-  const id = body.familyId ?? null;
-  if (id !== null && !db.get(`SELECT 1 FROM memberships WHERE family_id = ? AND member_id = ?`, Number(id), me.id))
-    fail(404, "You're not in that family any more.");
-  db.run(`UPDATE members SET view_family_id = ? WHERE id = ?`, id, me.id);
-  return {};
-}
-
 // ---------------------------------------------------------------- organizer
 
 function getOrganizer({ db }) {
@@ -423,10 +413,7 @@ function addToFamily({ db, id, otherId }) {
   return {};
 }
 function removeFromFamily({ db, id, otherId }) {
-  db.transaction(() => {
-    db.run(`DELETE FROM memberships WHERE family_id = ? AND member_id = ?`, id, otherId);
-    db.run(`UPDATE members SET view_family_id = NULL WHERE id = ? AND view_family_id = ?`, otherId, id);
-  });
+  db.run(`DELETE FROM memberships WHERE family_id = ? AND member_id = ?`, id, otherId);
   return {};
 }
 
@@ -461,15 +448,13 @@ function getFamily({ db, me }) {
      LEFT JOIN items i ON i.owner_id = m.id AND i.deleted_at IS NULL AND i.given_at IS NULL
      WHERE m.id = ?1 OR m.id IN (
        SELECT member_id FROM memberships
-       WHERE family_id IN (SELECT family_id FROM memberships WHERE member_id = ?1)
-         AND (?2 IS NULL OR family_id = ?2))
+       WHERE family_id IN (SELECT family_id FROM memberships WHERE member_id = ?1))
      GROUP BY m.id ORDER BY m.name COLLATE NOCASE`,
-    me.id, me.view_family_id,
+    me.id,
   );
   return {
     body: {
       families,
-      view: me.view_family_id,
       members: results.map((m) => ({
         ...publicProfile(m),
         wishes: m.wishes,

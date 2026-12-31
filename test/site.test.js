@@ -211,15 +211,9 @@ test("people only see those they share a family with", async () => {
   assert.equal((await people.ben("POST", `items/${id}/reserve`)).status, 404);
   assert.equal((await people.ben("POST", "families", { name: "x" })).status, 403);
 
-  // The switch narrows the view, is remembered, and only offers your own families.
-  assert.equal((await people.ana("PUT", "me/view", { familyId: other })).status, 200);
-  assert.deepEqual(await names("ana"), ["ana", "lee"]);
-  assert.equal((await people.ben("PUT", "me/view", { familyId: other })).status, 404);
-
   // Someone with an account can join a second family, and be taken out again.
   assert.equal((await people.ben("POST", "invite/join", { invite })).status, 200);
   assert.deepEqual(await names("ben"), ["ana", "ben", "cat", "lee"]);
-  await people.ben("PUT", "me/view", { familyId: other });
   assert.equal((await people.ben("POST", `items/${id}/reserve`)).status, 200);
   assert.equal((await people.ana("DELETE", `families/${other}/members/${people.ben.id}`)).status, 200);
   assert.deepEqual(await names("ben"), ["ana", "ben", "cat"]);
