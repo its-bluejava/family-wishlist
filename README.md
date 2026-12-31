@@ -62,6 +62,10 @@ gets a switch on the Family page to view one or everyone. To put a person in
 another family, tick it next to their name in Settings, or send them that
 family's invite link and they can join with the account they have.
 
+### The guide
+
+The How to button opens a guide for the family. Its text is in `public/guide.js`.
+
 ## Look after it
 
 | To | Run |

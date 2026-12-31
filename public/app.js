@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { MONTHS, nextBirthday, birthdayDate, birthdayCountdown } from "./dates.js";
+import { GUIDE } from "./guide.js";
 
 const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves"];
 const main = document.getElementById("main");
@@ -125,6 +126,7 @@ const ROUTES = [
   [/^\/settings$/, settingsPage],
   [/^\/family\/(\d+)$/, memberPage],
   [/^\/join$/, acceptInvitePage],
+  [/^\/how-to$/, guidePage],
 ];
 
 function go(path) {
@@ -146,7 +148,8 @@ function renderHeader() {
     h("a", { class: "brand", href: "/" }, h("img", { src: "/icon.svg", alt: "", width: 28, height: 28 }), "Family Wishlists"),
     ...(me
       ? [h("nav", { "aria-label": "Main" }, links.map(([href, label]) =>
-          h("a", { href, "aria-current": location.pathname === href ? "page" : null }, label)))]
+          h("a", { href, "aria-current": location.pathname === href ? "page" : null }, label))),
+         h("a", { class: "how-to", href: "/how-to", "aria-current": location.pathname === "/how-to" ? "page" : null }, "How to")]
       : []),
   );
 }
@@ -527,6 +530,28 @@ async function giftsPage() {
     given.length > 0 &&
       h("details", {}, h("summary", {}, `Gifts you've given (${given.length})`),
         h("ul", { class: "plain" }, given.map((g) => h("li", {}, g.name, h("span", { class: "quiet" }, ` for ${g.owner.name}`))))),
+  ]];
+}
+
+// ---------------------------------------------------------------- how to
+
+// Turns "[Settings](/settings)" in the guide's text into a link.
+const withLinks = (text) =>
+  text.split(/(\[[^\]]+\]\([^)]+\))/).map((part) => {
+    const link = part.match(/^\[(.+)\]\((.+)\)$/);
+    return link ? h("a", { href: link[2] }, link[1]) : part;
+  });
+
+function guidePage() {
+  return ["How to", [
+    h("h1", {}, "How to"),
+    h("div", { class: "guide" }, GUIDE.filter((s) => !s.organizer || me.isAdmin).map((s) =>
+      h("section", {},
+        h("h2", {}, s.title),
+        s.steps.length > 1
+          ? h(s.organizer ? "ul" : "ol", {}, s.steps.map((step) => h("li", {}, withLinks(step))))
+          : h("p", {}, withLinks(s.steps[0])),
+        s.note && h("p", { class: "quiet" }, withLinks(s.note))))),
   ]];
 }
 
