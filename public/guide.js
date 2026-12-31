@@ -32,9 +32,9 @@ export const GUIDE = [
     title: "After you give it",
     steps: [
       "Open [Gifts to give](/gifts). Only you can see this page.",
-      "Once they have the gift, select Received.",
+      "Once they have the gift, select Delivered.",
     ],
-    note: "Wait until they've opened it: the item then shows as received on their list.",
+    note: "Wait until they've opened it: the item then shows as delivered on their list.",
   },
   {
     title: "If you're in more than one family",

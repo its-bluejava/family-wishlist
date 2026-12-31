@@ -88,7 +88,7 @@ named `before-update-...db`.
 ## How it behaves
 
 - The owner of a list is never told that something is reserved. Everyone else sees "Reserved", but not by whom.
-- The person who reserved a gift marks it received. It then shows as received on the owner's list.
+- The person who reserved a gift marks it delivered. It then shows as delivered on the owner's list.
 - If an owner removes an item someone has reserved, the giver still sees it, with a note.
 - The site sends no email. The organizer creates reset links for forgotten passwords.
 

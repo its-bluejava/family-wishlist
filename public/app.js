@@ -424,7 +424,7 @@ async function memberPage(id) {
 
 const receivedList = (items) =>
   items.length > 0 &&
-  h("details", {}, h("summary", {}, `Already received (${items.length})`), h("ul", { class: "plain" }, items.map((i) => h("li", {}, i.name))));
+  h("details", {}, h("summary", {}, `Already delivered (${items.length})`), h("ul", { class: "plain" }, items.map((i) => h("li", {}, i.name))));
 
 // ---------------------------------------------------------------- my list
 
@@ -490,13 +490,13 @@ async function giftsPage() {
   const post = (gift, action) => api("POST", `items/${gift.id}/${action}`);
   const received = (gift) =>
     confirmDialog({
-      title: `Has ${gift.owner.name} received it?`,
-      body: `“${gift.name}” will move to the received section of ${gift.owner.name}'s list, where they can see it.`,
-      confirm: "Yes, received",
+      title: `Did you give it to ${gift.owner.name}?`,
+      body: `“${gift.name}” will move to the delivered section of ${gift.owner.name}'s list, where they can see it.`,
+      confirm: "Yes, delivered",
       run: async () => {
         await post(gift, "received");
         await refresh();
-        toast("Marked as received.", {
+        toast("Marked as delivered.", {
           label: "Undo",
           run: () => attempt(async () => { await post(gift, "not-received"); await refresh(); }),
         });
@@ -523,7 +523,7 @@ async function giftsPage() {
             h("div", { class: "item-text" }, ...itemText(gift).childNodes,
               gift.removed && h("p", { class: "notice" }, `${person.name} has since taken this off their list.`)),
             h("div", { class: "item-actions" },
-              h("button", { class: "primary", onclick: () => received(gift), "aria-label": `Mark ${gift.name} as received` }, "Received"),
+              h("button", { class: "primary", onclick: () => received(gift), "aria-label": `Mark ${gift.name} as delivered` }, "Delivered"),
               h("button", { onclick: release(gift), "aria-label": `Un-reserve ${gift.name}` }, "Un-reserve")),
           ))),
       )),
