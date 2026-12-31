@@ -156,6 +156,21 @@ test("labels are private to whoever sets them", async () => {
   assert.deepEqual((await people.ben("GET", "family")).body.members.find((m) => m.id === people.ana.id).labels, ["mom"]);
   for (const who of ["ana", "cat"]) assert.deepEqual(await seen(who, "ana"), []);
   assert.equal(await put("ben", "ana", ["boss"]), 400);
+
+  const date = (month, day, year) => people.ben("PUT", `members/${people.ana.id}/anniversary`, { month, day, year }).then((r) => r.status);
+  const saved = async () => (await people.ben("GET", `members/${people.ana.id}`)).body.member.anniversary;
+  assert.equal(await date("6", "5", "2015"), 400); // Needs the Partner label.
+  await put("ben", "ana", ["mom", "partner"]);
+  assert.equal(await date("6", "31", ""), 400);
+  assert.equal(await date("6", "5", "2015"), 200);
+  assert.deepEqual(await saved(), { month: 6, day: 5, year: 2015 });
+  assert.equal((await people.cat("GET", `members/${people.ana.id}`)).body.member.anniversary, null);
+  await put("ben", "ana", ["mom"]);
+  assert.equal(await saved(), null);
+  await put("ben", "ana", ["mom", "partner"]);
+  assert.deepEqual(await saved(), { month: 6, day: 5, year: 2015 });
+  assert.equal(await date("", "", ""), 200);
+  assert.equal(await saved(), null);
   assert.equal(await put("ben", "ben", ["dad"]), 404);
 });
 
@@ -331,6 +346,8 @@ test("events cover the year ahead, with holidays for the right people", () => {
   assert.match(list(all, 2026, 5, 21, 9)[0], /^Father's Day 2026-6-21 0$/); // Still listed on the day.
   assert.deepEqual(list([p("X", [])], 2026, 0, 1), ["Christmas 2026-12-25 358"]);
   assert.deepEqual(list([], 2026, 0, 1), []);
+  const [first] = comingUp([p("Pa", [], { anniversary: { month: 1, day: 3, year: 2015 } })], new Date(2026, 11, 31));
+  assert.deepEqual([first.name, first.days, first.count], ["Anniversary with Pa", 3, 12]);
 });
 
 test("the Christmas list starts fresh each October", () => {

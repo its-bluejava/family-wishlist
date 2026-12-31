@@ -50,7 +50,7 @@ export const GUIDE = [
     title: "See what's coming up",
     steps: [
       "Open the [Events tab](/#events) on the Family page for birthdays and holidays in the next year.",
-      "To add days like Mother's Day or Father's Day, open someone's page and choose what they are to you, like Mom or Dad.",
+      "To add days like Mother's Day or Father's Day, open someone's page and choose what they are to you, like Mom or Dad. If you choose Partner, you can add your anniversary too.",
       "An event gets a check once you have a gift ready to give that's labeled for it.",
     ],
     note: "Only you see the labels you choose.",

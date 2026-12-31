@@ -345,13 +345,14 @@ async function eventsPage() {
   const giftsFor = (event, person) =>
     gifts.filter((g) => g.owner.id === person.id && g.occasion === event.occasion && g.delivered &&
       (!g.givenAt || g.givenAt > event.date.getTime() - 30 * 86400_000));
+  const aboutOne = (event) => ["Birthday", "Anniversary"].includes(event.occasion);
+  const count = (e) => (e.count > 0 ? (e.occasion === "Birthday" ? `, turning ${e.count}` : `, ${plural(e.count, "year")}`) : "");
   const line = (event) => {
     if (event.occasion === "Christmas") return h("a", { href: "/gifts#christmas" }, "See who you have a gift for");
     return event.people.map((p) => {
       const ready = giftsFor(event, p);
-      const birthday = event.occasion === "Birthday";
       return h("p", { class: ready.length ? "ready" : "quiet" },
-        !birthday && h("a", { href: `/family/${p.id}` }, p.name), !birthday && ": ",
+        !aboutOne(event) && h("a", { href: `/family/${p.id}` }, p.name), !aboutOne(event) && ": ",
         ready.length ? `✓ ${ready.map((g) => g.name).join(", ")}` : "No gift ready yet");
     });
   };
@@ -364,10 +365,10 @@ async function eventsPage() {
       ? h("ul", { class: "items" }, events.map((e) =>
           h("li", { class: "item" },
             h("div", { class: "item-text" },
-              h("h3", {}, e.occasion === "Birthday" ? h("a", { href: `/family/${e.people[0].id}` }, e.name) : e.name),
+              h("h3", {}, aboutOne(e) ? h("a", { href: `/family/${e.people[0].id}` }, e.name) : e.name),
               line(e)),
             h("p", { class: "when" }, h("strong", {}, countdown(e.days)),
-              ` ${MONTHS[e.date.getMonth()]} ${e.date.getDate()}${e.turning > 0 ? `, turning ${e.turning}` : ""}`))))
+              ` ${MONTHS[e.date.getMonth()]} ${e.date.getDate()}${count(e)}`))))
       : h("div", { class: "empty" }, h("p", {}, "Nothing coming up yet.")),
     h("p", { class: "hint" }, "To see Mother's Day, Father's Day, Grandparents Day or Valentine's Day here, open someone's page and choose what they are to you."),
   ]];
@@ -388,7 +389,23 @@ function labelPicker(member) {
     h("div", { class: "switch", role: "group", "aria-label": `${member.name} is my` },
       Object.entries(LABELS).map(([label, name]) =>
         h("button", { type: "button", "aria-pressed": String(member.labels.includes(label)), onclick: toggle(label) }, name))),
+    member.labels.includes("partner") && anniversaryForm(member),
     h("p", { class: "hint" }, "Only you see this. It adds days like Father's Day to your Events."));
+}
+
+function anniversaryForm(member) {
+  const { month, day, year } = member.anniversary ?? {};
+  return form(
+    {
+      submit: "Save anniversary",
+      onsubmit: async (values) => {
+        await api("PUT", `members/${member.id}/anniversary`, values);
+        await refresh();
+        toast(values.month ? "Anniversary saved. It's in your Events." : "Anniversary cleared.");
+      },
+    },
+    h("fieldset", {}, h("legend", {}, "Anniversary (optional)"), dateFields(["month", "day", "year"], [month, day, year])),
+  );
 }
 
 async function familyPage() {
@@ -430,6 +447,16 @@ function birthdayLine(person) {
   const next = nextBirthday(person);
   const turning = next.turning > 0 ? `, turning ${next.turning}` : "";
   return `${birthdayDate(person)}${turning} · ${birthdayCountdown(person).toLowerCase()}`;
+}
+
+// Month, day and optional year. Empty means no date.
+function dateFields(names, [month, day, year]) {
+  const select = h("select", { name: names[0] }, h("option", { value: "" }, "Month"), MONTHS.map((m, i) => h("option", { value: String(i + 1) }, m)));
+  select.value = month ?? "";
+  return h("div", { class: "row" },
+    field("Month", select),
+    field("Day", h("input", { name: names[1], inputmode: "numeric", pattern: "[0-9]{1,2}", value: day })),
+    field("Year (optional)", h("input", { name: names[2], inputmode: "numeric", pattern: "[0-9]{4}", value: year })));
 }
 
 function sizeList(sizes) {
@@ -780,8 +807,6 @@ function linkDialog(title, explanation, link) {
 async function settingsPage() {
   const s = me.sizes;
   const sizeInput = (name, value) => h("input", { name, maxlength: 40, autocomplete: "off", value });
-  const month = h("select", { name: "birthMonth" }, h("option", { value: "" }, "Month"), MONTHS.map((m, i) => h("option", { value: String(i + 1) }, m)));
-  month.value = me.birthMonth ?? "";
 
   const profile = form(
     {
@@ -796,10 +821,7 @@ async function settingsPage() {
     },
     field("Name", h("input", { name: "name", required: true, maxlength: 60, value: me.name })),
     h("fieldset", {}, h("legend", {}, "Birthday"),
-      h("div", { class: "row" },
-        field("Month", month),
-        field("Day", h("input", { name: "birthDay", inputmode: "numeric", pattern: "[0-9]{1,2}", value: me.birthDay })),
-        field("Year (optional)", h("input", { name: "birthYear", inputmode: "numeric", pattern: "[0-9]{4}", value: me.birthYear })))),
+      dateFields(["birthMonth", "birthDay", "birthYear"], [me.birthMonth, me.birthDay, me.birthYear])),
     h("fieldset", {}, h("legend", {}, "Sizes"),
       h("div", { class: "row" },
         field("Shirt", sizeInput("shirt", s.shirt)),

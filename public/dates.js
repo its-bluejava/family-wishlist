@@ -61,12 +61,17 @@ export function comingUp(people, now = new Date()) {
     return event(thisYear >= today ? thisYear : on(today.getFullYear() + 1), details);
   };
 
+  // `count` is the age or number of years it will be, if the year is known.
+  const yearly = (month, day, year, details) => {
+    const { days, turning } = nextBirthday({ birthMonth: month, birthDay: day, birthYear: year }, now);
+    return event(new Date(today.getFullYear(), today.getMonth(), today.getDate() + days), { ...details, count: turning });
+  };
+
   const events = [
-    ...people.filter((p) => p.birthMonth).map((p) => {
-      const { days, turning } = nextBirthday(p, now);
-      const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + days);
-      return event(date, { name: `${p.name}'s birthday`, occasion: "Birthday", people: [p], turning });
-    }),
+    ...people.filter((p) => p.birthMonth).map((p) =>
+      yearly(p.birthMonth, p.birthDay, p.birthYear, { name: `${p.name}'s birthday`, occasion: "Birthday", people: [p] })),
+    ...people.filter((p) => p.anniversary).map((p) =>
+      yearly(p.anniversary.month, p.anniversary.day, p.anniversary.year, { name: `Anniversary with ${p.name}`, occasion: "Anniversary", people: [p] })),
     ...HOLIDAYS.map((h) => holiday(h.on, { name: h.name, occasion: h.name, people: people.filter((p) => p.labels.includes(h.label)) })),
   ].filter((e) => e.people.length);
   if (people.length) events.push(holiday((y) => new Date(y, 11, 25), { name: "Christmas", occasion: "Christmas", people }));

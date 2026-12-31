@@ -73,6 +73,7 @@ const ROUTES = [
   ["GET", /^\/api\/family$/, getFamily, "member"],
   ["GET", /^\/api\/members\/(\d+)$/, getMember, "member"],
   ["PUT", /^\/api\/members\/(\d+)\/labels$/, setLabels, "member"],
+  ["PUT", /^\/api\/members\/(\d+)\/anniversary$/, setAnniversary, "member"],
   ["PUT", /^\/api\/me$/, updateProfile, "member"],
   ["PUT", /^\/api\/me\/password$/, changePassword, "member"],
   ["POST", /^\/api\/items$/, addItem, "member"],
@@ -165,14 +166,15 @@ function readLink(value) {
   return parsed.href;
 }
 
-function readBirthday({ birthMonth, birthDay, birthYear }) {
-  if (!birthMonth && !birthDay && !birthYear) return [null, null, null];
-  const month = Number(birthMonth);
-  const day = Number(birthDay);
-  const year = birthYear ? Number(birthYear) : null;
-  if (!month || !day) fail(400, "A birthday needs both a month and a day.");
+// Returns [month, day, year], with nulls if it was left empty. The year is optional.
+function readDate(label, rawMonth, rawDay, rawYear) {
+  if (!rawMonth && !rawDay && !rawYear) return [null, null, null];
+  const month = Number(rawMonth);
+  const day = Number(rawDay);
+  const year = rawYear ? Number(rawYear) : null;
+  if (!month || !day) fail(400, `${label} needs both a month and a day.`);
   if (year !== null && !(Number.isInteger(year) && year >= 1900 && year <= new Date().getUTCFullYear()))
-    fail(400, "That birth year doesn't look right.");
+    fail(400, "That year doesn't look right.");
   const check = new Date(Date.UTC(year ?? 2000, month - 1, day));
   if (check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) fail(400, "That date doesn't exist.");
   return [month, day, year];
@@ -342,7 +344,7 @@ async function useReset({ request, db, body }) {
 
 function updateProfile({ db, body, me }) {
   const name = text(body.name, "Name", 60, { required: true });
-  const [month, day, year] = readBirthday(body);
+  const [month, day, year] = readDate("A birthday", body.birthMonth, body.birthDay, body.birthYear);
   if (!PAPERS.includes(body.paper)) fail(400, "Pick one of the wrapping papers.");
   const s = body.sizes ?? {};
   db.run(
@@ -464,7 +466,7 @@ function getFamily({ db, me }) {
       members: results.map((m) => ({
         ...publicProfile(m),
         wishes: m.wishes,
-        labels: labelsFor(db, me, m.id),
+        ...labelsFor(db, me, m.id),
         // Leaving this out for yourself keeps your own reservations a surprise.
         ...(m.id !== me.id && { available: m.available }),
       })),
@@ -482,7 +484,7 @@ function getMember({ db, me, id }) {
   const own = id === me.id;
   return {
     body: {
-      member: { ...publicProfile(member), sizes: sizes(member), general: member.general, labels: labelsFor(db, me, id) },
+      member: { ...publicProfile(member), sizes: sizes(member), general: member.general, ...labelsFor(db, me, id) },
       items: results.map((i) => ({
         id: i.id,
         name: i.name,
@@ -498,8 +500,26 @@ function getMember({ db, me, id }) {
 }
 
 // Only ever the viewer's own labels: nobody sees what others call them.
-const labelsFor = (db, me, id) =>
-  db.all(`SELECT label FROM labels WHERE member_id = ? AND other_id = ?`, me.id, id).map((l) => l.label);
+function labelsFor(db, me, id) {
+  const labels = db.all(`SELECT label FROM labels WHERE member_id = ? AND other_id = ?`, me.id, id).map((l) => l.label);
+  const anniversary = labels.includes("partner")
+    ? db.get(`SELECT month, day, year FROM anniversaries WHERE member_id = ? AND other_id = ?`, me.id, id)
+    : null;
+  return { labels, anniversary: anniversary ?? null };
+}
+
+function setAnniversary({ db, body, me, id }) {
+  const [month, day, year] = readDate("An anniversary", body.month, body.day, body.year);
+  if (!labelsFor(db, me, id).labels.includes("partner") || !canSee(db, me, id)) fail(400, "Choose Partner first.");
+  if (month === null) db.run(`DELETE FROM anniversaries WHERE member_id = ? AND other_id = ?`, me.id, id);
+  else {
+    db.run(
+      `INSERT OR REPLACE INTO anniversaries (member_id, other_id, month, day, year) VALUES (?, ?, ?, ?, ?)`,
+      me.id, id, month, day, year,
+    );
+  }
+  return {};
+}
 
 function setLabels({ db, body, me, id }) {
   const labels = body.labels;

@@ -92,7 +92,7 @@ named `before-update-...db`.
   Only then does it leave the owner's wishlist. An owner who tries to remove a gift that is ready to give is warned that it was bought.
 - Givers can add gifts that aren't from a wishlist. Nobody else sees them until they're marked given.
 - Labels like Mom and Dad are private to whoever sets them. They add Mother's Day, Father's Day, Grandparents Day and
-  Valentine's Day (US dates) to that person's Events. The holidays are listed in `public/dates.js`.
+  Valentine's Day (US dates) to that person's Events. Partner also takes an anniversary date. The holidays are listed in `public/dates.js`.
 - The Christmas tab checks off everyone the viewer has a Christmas gift ready for, and starts fresh every October 1.
 - If an owner removes an item someone has reserved, the giver still sees it, with a note.
 - The site sends no email. The organizer creates reset links for forgotten passwords.

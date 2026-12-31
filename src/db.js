@@ -79,6 +79,14 @@ export const MIGRATIONS = [
   // Gifts the giver came up with. They were never on the wishlist, so only
   // the giver knows about them until they're given.
   `ALTER TABLE items ADD COLUMN surprise INTEGER NOT NULL DEFAULT 0;`,
+
+  // Kept if the Partner label is switched off, so a slip doesn't lose the date.
+  `CREATE TABLE anniversaries (
+     member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+     other_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+     month INTEGER NOT NULL, day INTEGER NOT NULL, year INTEGER,
+     PRIMARY KEY (member_id, other_id)
+   ) WITHOUT ROWID;`,
 ];
 
 export function openDatabase(dir = process.env.DATA_DIR ?? "data") {
