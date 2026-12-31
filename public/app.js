@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { MONTHS, nextBirthday, birthdayDate, birthdayCountdown, christmasSeasonStart } from "./dates.js";
+import { MONTHS, nextBirthday, birthdayDate, birthdayCountdown, christmasSeasonStart, comingUp, countdown } from "./dates.js";
 import { GUIDE } from "./guide.js";
 
 const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves", "sharks"];
@@ -20,7 +20,7 @@ function h(tag, props = {}, ...children) {
     else if (key === "value") el.value = value;
     else el.setAttribute(key, value === true ? "" : value);
   }
-  el.append(...children.flat().filter((c) => c != null && c !== false));
+  el.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
   return el;
 }
 
@@ -331,14 +331,76 @@ async function resetPage() {
 
 // ---------------------------------------------------------------- family
 
+const LABELS = { mom: "Mom", dad: "Dad", grandparent: "Grandparent", partner: "Partner" };
+
+const familyTabs = (events) =>
+  h("nav", { class: "switch tabs", "aria-label": "Family" },
+    h("a", { href: "/", "aria-current": events ? null : "page" }, "People"),
+    h("a", { href: "/#events", "aria-current": events ? "page" : null }, "Events"));
+
+// The year ahead, with a check for everyone you have a gift ready for.
+async function eventsPage() {
+  const [{ members }, { gifts }] = await Promise.all([api("GET", "family"), api("GET", "gifts")]);
+  const others = members.filter((m) => m.id !== me.id);
+  const giftsFor = (event, person) =>
+    gifts.filter((g) => g.owner.id === person.id && g.occasion === event.occasion && g.delivered &&
+      (!g.givenAt || g.givenAt > event.date.getTime() - 30 * 86400_000));
+  const line = (event) => {
+    if (event.occasion === "Christmas") return h("a", { href: "/gifts#christmas" }, "See who you have a gift for");
+    return event.people.map((p) => {
+      const ready = giftsFor(event, p);
+      const birthday = event.occasion === "Birthday";
+      return h("p", { class: ready.length ? "ready" : "quiet" },
+        !birthday && h("a", { href: `/family/${p.id}` }, p.name), !birthday && ": ",
+        ready.length ? `✓ ${ready.map((g) => g.name).join(", ")}` : "No gift ready yet");
+    });
+  };
+  const events = comingUp(others);
+
+  return ["Events", [
+    h("h1", {}, "Family"),
+    familyTabs(true),
+    events.length
+      ? h("ul", { class: "items" }, events.map((e) =>
+          h("li", { class: "item" },
+            h("div", { class: "item-text" },
+              h("h3", {}, e.occasion === "Birthday" ? h("a", { href: `/family/${e.people[0].id}` }, e.name) : e.name),
+              line(e)),
+            h("p", { class: "when" }, h("strong", {}, countdown(e.days)),
+              ` ${MONTHS[e.date.getMonth()]} ${e.date.getDate()}${e.turning > 0 ? `, turning ${e.turning}` : ""}`))))
+      : h("div", { class: "empty" }, h("p", {}, "Nothing coming up yet.")),
+    h("p", { class: "hint" }, "To see Mother's Day, Father's Day, Grandparents Day or Valentine's Day here, open someone's page and choose what they are to you."),
+  ]];
+}
+
+// Only the viewer sees these, since someone's dad is another person's partner.
+function labelPicker(member) {
+  const toggle = (label) => () =>
+    attempt(async () => {
+      const on = !member.labels.includes(label);
+      const labels = on ? [...member.labels, label] : member.labels.filter((l) => l !== label);
+      await api("PUT", `members/${member.id}/labels`, { labels });
+      await refresh();
+      toast(on ? `${member.name} is labeled ${LABELS[label]}.` : "Label removed.");
+    });
+  return h("section", {},
+    h("h2", {}, `${member.name} is my`),
+    h("div", { class: "switch", role: "group", "aria-label": `${member.name} is my` },
+      Object.entries(LABELS).map(([label, name]) =>
+        h("button", { type: "button", "aria-pressed": String(member.labels.includes(label)), onclick: toggle(label) }, name))),
+    h("p", { class: "hint" }, "Only you see this. It adds days like Father's Day to your Events."));
+}
+
 async function familyPage() {
+  if (location.hash === "#events") return eventsPage();
   const { families, members } = await api("GET", "family");
   const daysAway = (m) => nextBirthday(m)?.days ?? Infinity;
   members.sort((a, b) => daysAway(a) - daysAway(b) || a.name.localeCompare(b.name));
 
   return ["Family", [
     h("h1", {}, "Family"),
-    h("p", { class: "lead" }, "Next birthday first."),
+    familyTabs(false),
+    h("p", { class: "quiet" }, "Next birthday first."),
     h("ul", { class: "gifts" }, members.map((m) => {
       const own = m.id === me.id;
       return h("li", {},
@@ -414,6 +476,7 @@ async function memberPage(id) {
       wishes.length > 0 && h("p", { class: "hint" }, `${member.name} can't see what's reserved.`),
     ),
     givenList(given),
+    labelPicker(member),
   ]];
 }
 
@@ -539,6 +602,7 @@ function giftsByPerson(gifts, actions) {
       h("ul", { class: "items" }, gifts.filter((g) => g.owner.id === person.id).map((gift) =>
         h("li", { class: "item" },
           h("div", { class: "item-text" }, ...itemText(gift).childNodes,
+            gift.surprise && h("p", { class: "quiet" }, "Not from their list"),
             gift.removed && h("p", { class: "notice" }, `${person.name} has since taken this off their list.`)),
           h("div", { class: "item-actions" }, actions(gift)),
         ))),
@@ -570,11 +634,53 @@ function reservedTab(gifts, occasions) {
   ]);
 }
 
+// Adds or edits a gift that isn't from anyone's list.
+const surpriseDialog = (occasions, gift) =>
+  attempt(async () => {
+    const people = (await api("GET", "family")).members.filter((m) => m.id !== me.id);
+    if (!people.length) return toast("There's nobody else in your family here yet.");
+    const who = h("select", { name: "ownerId", required: true },
+      h("option", { value: "" }, "Choose someone"),
+      people.map((p) => h("option", { value: String(p.id) }, p.name)));
+    who.value = gift ? String(gift.owner.id) : "";
+    openDialog(gift ? "Edit gift" : "Add a gift", (close) => [
+      !gift && h("p", {}, "For something that isn't on their list. Only you can see it until you give it."),
+      form(
+        {
+          submit: gift ? "Save" : "Add gift",
+          cancel: close,
+          onsubmit: async (values) => {
+            const body = { ...values, ownerId: Number(values.ownerId) };
+            if (gift) await api("PUT", `gifts/${gift.id}`, body);
+            else await api("POST", "gifts", body);
+            await refresh();
+            toast(gift ? "Saved." : "Added to Ready to give.");
+          },
+        },
+        field("Who's it for?", who),
+        field("Name", h("input", { name: "name", required: true, maxlength: 120, autocomplete: "off", value: gift?.name })),
+        field("Notes (optional)", h("textarea", { name: "description", rows: 2, maxlength: 1000, value: gift?.description })),
+        field("Link (optional)", h("input", { name: "link", inputmode: "url", maxlength: 2000, autocomplete: "off", placeholder: "https://", value: gift?.link })),
+        field("What's it for?", occasionSelect(occasions, gift?.occasion ?? "")),
+      ),
+    ].filter(Boolean));
+  });
+
 function readyTab(gifts, given, occasions) {
+  const remove = (gift) =>
+    confirmDialog({
+      title: "Delete this gift?",
+      body: `“${gift.name}” isn't on ${gift.owner.name}'s list, so this deletes it for good.`,
+      confirm: "Delete",
+      danger: true,
+      run: async () => { await api("DELETE", `gifts/${gift.id}`); await refresh(); toast("Deleted."); },
+    });
   const give = (gift) =>
     confirmDialog({
       title: `Has ${gift.owner.name} been given it?`,
-      body: `“${gift.name}” comes off ${gift.owner.name}'s wishlist and shows there as given, so wait until they've opened it.`,
+      body: gift.surprise
+        ? `“${gift.name}” will show as given on ${gift.owner.name}'s page, so wait until they've opened it.`
+        : `“${gift.name}” comes off ${gift.owner.name}'s wishlist and shows there as given, so wait until they've opened it.`,
       confirm: "Yes, given",
       run: () => changeGift(gift, "given", "Marked as given.", { undo: "not-given" }),
     });
@@ -585,11 +691,17 @@ function readyTab(gifts, given, occasions) {
       toast(occasion ? `Labeled for ${occasion}.` : "Label removed.");
     });
   return [
+    h("div", { class: "actions" }, h("button", { type: "button", onclick: () => surpriseDialog(occasions) }, "Add a gift that's not on a list")),
     ...(gifts.length
       ? giftsByPerson(gifts, (gift) => [
           occasionSelect(occasions, gift.occasion, { "aria-label": `Occasion for ${gift.name}`, onchange: label(gift) }),
           h("button", { class: "primary", onclick: () => give(gift), "aria-label": `Mark ${gift.name} as given` }, "Given"),
-          h("button", { onclick: () => changeGift(gift, "not-delivered", "Moved back to Reserved."), "aria-label": `Move ${gift.name} back to reserved` }, "Move back"),
+          gift.surprise
+            ? [
+                h("button", { onclick: () => surpriseDialog(occasions, gift), "aria-label": `Edit ${gift.name}` }, "Edit"),
+                h("button", { onclick: () => remove(gift), "aria-label": `Delete ${gift.name}` }, "Delete"),
+              ]
+            : h("button", { onclick: () => changeGift(gift, "not-delivered", "Moved back to Reserved."), "aria-label": `Move ${gift.name} back to reserved` }, "Move back"),
         ])
       : [h("div", { class: "empty" }, h("p", {}, "Nothing here yet. Once you have something you reserved, select I have it and it shows up here."))]),
     given.length > 0 &&

@@ -67,6 +67,18 @@ export const MIGRATIONS = [
   `ALTER TABLE items RENAME COLUMN received_at TO delivered_at;
    ALTER TABLE items ADD COLUMN given_at INTEGER;
    ALTER TABLE items ADD COLUMN occasion TEXT NOT NULL DEFAULT '';`,
+
+  // What someone is to the person who labeled them, like "dad". Private to the labeler.
+  `CREATE TABLE labels (
+     member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+     other_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+     label TEXT NOT NULL,
+     PRIMARY KEY (member_id, other_id, label)
+   ) WITHOUT ROWID;`,
+
+  // Gifts the giver came up with. They were never on the wishlist, so only
+  // the giver knows about them until they're given.
+  `ALTER TABLE items ADD COLUMN surprise INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDatabase(dir = process.env.DATA_DIR ?? "data") {

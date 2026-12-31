@@ -125,10 +125,12 @@ dd { font-weight: 600; }
 nav.tabs { order: 0; width: auto; margin: 0; justify-content: flex-start; }
 .item-actions select { width: auto; }
 .checklist .item { flex-direction: row; justify-content: flex-start; align-items: center; }
-.checklist h3 a { color: inherit; }
 .tick { flex: none; display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border: 2px solid var(--line); border-radius: 50%; font-weight: 800; }
 .done .tick { background: var(--mine-ground); border-color: var(--mine); color: var(--mine); }
-.switch a[aria-current] { background: var(--ink); border-color: var(--ink); color: var(--ground); box-shadow: none; }
+.item h3 a { color: inherit; }
+.when { flex: none; }
+.ready { color: var(--mine); font-weight: 600; }
+.switch a[aria-current], .switch button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--ground); box-shadow: none; }
 summary { padding: .5rem 0; cursor: pointer; font-weight: 600; }
 
 button { min-height: 2.75rem; padding: .5rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); font: 600 1rem Figtree, system-ui, sans-serif; white-space: nowrap; cursor: pointer; }

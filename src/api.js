@@ -6,8 +6,9 @@ const FAILURE_WINDOW = 15 * 60_000;
 const MAX_FAILURES = 10;
 const MAX_BODY = 64 * 1024;
 const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves", "sharks"];
+const LABELS = ["mom", "dad", "grandparent", "partner"];
 const OCCASIONS = [
-  "Christmas", "Hanukkah", "Birthday", "Valentine's Day", "Mother's Day", "Father's Day",
+  "Christmas", "Hanukkah", "Birthday", "Valentine's Day", "Mother's Day", "Father's Day", "Grandparents Day",
   "Anniversary", "Wedding", "Graduation", "Other",
 ];
 
@@ -71,6 +72,7 @@ const ROUTES = [
   ["POST", /^\/api\/reset$/, useReset, "anyone"],
   ["GET", /^\/api\/family$/, getFamily, "member"],
   ["GET", /^\/api\/members\/(\d+)$/, getMember, "member"],
+  ["PUT", /^\/api\/members\/(\d+)\/labels$/, setLabels, "member"],
   ["PUT", /^\/api\/me$/, updateProfile, "member"],
   ["PUT", /^\/api\/me\/password$/, changePassword, "member"],
   ["POST", /^\/api\/items$/, addItem, "member"],
@@ -85,6 +87,9 @@ const ROUTES = [
   ["POST", /^\/api\/items\/(\d+)\/not-given$/, undoGiven, "member"],
   ["GET", /^\/api\/items\/(\d+)\/bought$/, checkBought, "member"],
   ["GET", /^\/api\/gifts$/, getGifts, "member"],
+  ["POST", /^\/api\/gifts$/, addSurprise, "member"],
+  ["PUT", /^\/api\/gifts\/(\d+)$/, editSurprise, "member"],
+  ["DELETE", /^\/api\/gifts\/(\d+)$/, removeSurprise, "member"],
   ["POST", /^\/api\/invite\/lookup$/, lookupInvite, "anyone"],
   ["POST", /^\/api\/invite\/join$/, joinFamily, "member"],
   ["GET", /^\/api\/organizer$/, getOrganizer, "admin"],
@@ -427,6 +432,7 @@ function removeMember({ db, me, id }) {
   // Their wishlist and logins go too, and gifts they had reserved but not
   // given become available again (see the ON DELETE rules in db.js).
   db.transaction(() => {
+    db.run(`DELETE FROM items WHERE reserved_by = ? AND surprise = 1 AND given_at IS NULL`, id);
     db.run(`UPDATE items SET reserved_by = NULL, delivered_at = NULL, occasion = '' WHERE reserved_by = ? AND given_at IS NULL`, id);
     db.run(`DELETE FROM members WHERE id = ?`, id);
   });
@@ -445,7 +451,7 @@ function getFamily({ db, me }) {
   const results = db.all(
     `SELECT m.*, COUNT(i.id) AS wishes, COUNT(i.id) - COUNT(i.reserved_by) AS available
      FROM members m
-     LEFT JOIN items i ON i.owner_id = m.id AND i.deleted_at IS NULL AND i.given_at IS NULL
+     LEFT JOIN items i ON i.owner_id = m.id AND i.deleted_at IS NULL AND i.given_at IS NULL AND i.surprise = 0
      WHERE m.id = ?1 OR m.id IN (
        SELECT member_id FROM memberships
        WHERE family_id IN (SELECT family_id FROM memberships WHERE member_id = ?1))
@@ -458,6 +464,7 @@ function getFamily({ db, me }) {
       members: results.map((m) => ({
         ...publicProfile(m),
         wishes: m.wishes,
+        labels: labelsFor(db, me, m.id),
         // Leaving this out for yourself keeps your own reservations a surprise.
         ...(m.id !== me.id && { available: m.available }),
       })),
@@ -468,11 +475,14 @@ function getFamily({ db, me }) {
 function getMember({ db, me, id }) {
   const member = getMemberRow(db, id);
   if (!member || !canSee(db, me, id)) fail(404, "That person isn't in your family here.");
-  const results = db.all(`SELECT * FROM items WHERE owner_id = ? AND deleted_at IS NULL ORDER BY id DESC`, id);
+  const results = db.all(
+    `SELECT * FROM items WHERE owner_id = ? AND deleted_at IS NULL AND (surprise = 0 OR given_at IS NOT NULL) ORDER BY id DESC`,
+    id,
+  );
   const own = id === me.id;
   return {
     body: {
-      member: { ...publicProfile(member), sizes: sizes(member), general: member.general },
+      member: { ...publicProfile(member), sizes: sizes(member), general: member.general, labels: labelsFor(db, me, id) },
       items: results.map((i) => ({
         id: i.id,
         name: i.name,
@@ -485,6 +495,21 @@ function getMember({ db, me, id }) {
       })),
     },
   };
+}
+
+// Only ever the viewer's own labels: nobody sees what others call them.
+const labelsFor = (db, me, id) =>
+  db.all(`SELECT label FROM labels WHERE member_id = ? AND other_id = ?`, me.id, id).map((l) => l.label);
+
+function setLabels({ db, body, me, id }) {
+  const labels = body.labels;
+  if (!Array.isArray(labels) || !labels.every((l) => LABELS.includes(l))) fail(400, "Pick from the labels shown.");
+  if (id === me.id || !canSee(db, me, id)) fail(404, "That person isn't in your family here.");
+  db.transaction(() => {
+    db.run(`DELETE FROM labels WHERE member_id = ? AND other_id = ?`, me.id, id);
+    for (const label of new Set(labels)) db.run(`INSERT INTO labels (member_id, other_id, label) VALUES (?, ?, ?)`, me.id, id, label);
+  });
+  return {};
 }
 
 const readItem = (body) => [
@@ -506,7 +531,7 @@ function addItem({ db, body, me }) {
 function editItem({ db, body, me, id }) {
   const changed = db.run(
     `UPDATE items SET name = ?, description = ?, link = ?
-    WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND given_at IS NULL`,
+    WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND given_at IS NULL AND surprise = 0`,
     ...readItem(body), id, me.id,
   );
   if (!changed) fail(404, "That item is no longer on your list.");
@@ -516,13 +541,16 @@ function editItem({ db, body, me, id }) {
 // Asked when an owner is about to remove an item. This is the only way they can
 // learn that someone bought it, and only once it has been delivered to the giver.
 function checkBought({ db, me, id }) {
-  const item = db.get(`SELECT delivered_at FROM items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL`, id, me.id);
+  const item = db.get(`SELECT delivered_at FROM items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND surprise = 0`, id, me.id);
   if (!item) fail(404, "That item is no longer on your list.");
   return { body: { bought: item.delivered_at !== null } };
 }
 
 function removeItem({ db, me, id }) {
-  const changed = db.run(`UPDATE items SET deleted_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL`, Date.now(), id, me.id);
+  const changed = db.run(
+    `UPDATE items SET deleted_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND surprise = 0`,
+    Date.now(), id, me.id,
+  );
   if (!changed) fail(404, "That item is no longer on your list.");
   return {};
 }
@@ -530,7 +558,7 @@ function removeItem({ db, me, id }) {
 // ---------------------------------------------------------------- reservations
 
 function reserveItem({ db, me, id }) {
-  const owner = db.get(`SELECT owner_id FROM items WHERE id = ?`, id)?.owner_id;
+  const owner = db.get(`SELECT owner_id FROM items WHERE id = ? AND surprise = 0`, id)?.owner_id;
   if (!owner || !canSee(db, me, owner)) fail(404, "That item was just taken off the list.");
 
   // One statement checks and claims the item, so only one person can win.
@@ -578,7 +606,7 @@ function undoDelivered({ db, me, id }) {
   return changeOwnReservation(
     db,
     `UPDATE items SET delivered_at = NULL, occasion = ''
-     WHERE id = ? AND reserved_by = ? AND delivered_at IS NOT NULL AND given_at IS NULL`,
+     WHERE id = ? AND reserved_by = ? AND delivered_at IS NOT NULL AND given_at IS NULL AND surprise = 0`,
     id, me.id,
   );
 }
@@ -604,6 +632,35 @@ function undoGiven({ db, me, id }) {
   );
 }
 
+// Gifts that aren't from the person's list. They start out ready to give.
+function readRecipient(db, me, ownerId) {
+  if (!Number.isInteger(ownerId) || ownerId === me.id || !canSee(db, me, ownerId)) fail(400, "Choose who it's for.");
+  return ownerId;
+}
+function addSurprise({ db, body, me }) {
+  const { id } = db.get(
+    `INSERT INTO items (owner_id, name, description, link, occasion, reserved_by, delivered_at, surprise)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1) RETURNING id`,
+    readRecipient(db, me, body.ownerId), ...readItem(body), readOccasion(body), me.id, Date.now(),
+  );
+  return { body: { id } };
+}
+function editSurprise({ db, body, me, id }) {
+  return changeOwnReservation(
+    db,
+    `UPDATE items SET owner_id = ?, name = ?, description = ?, link = ?, occasion = ?
+     WHERE id = ? AND reserved_by = ? AND surprise = 1 AND given_at IS NULL`,
+    readRecipient(db, me, body.ownerId), ...readItem(body), readOccasion(body), id, me.id,
+  );
+}
+function removeSurprise({ db, me, id }) {
+  return changeOwnReservation(
+    db,
+    `DELETE FROM items WHERE id = ? AND reserved_by = ? AND surprise = 1 AND given_at IS NULL`,
+    id, me.id,
+  );
+}
+
 function getGifts({ db, me }) {
   const results = db.all(
     `SELECT i.*, m.name AS owner_name, m.birth_month, m.birth_day, m.paper
@@ -622,6 +679,7 @@ function getGifts({ db, me }) {
         delivered: i.delivered_at !== null,
         givenAt: i.given_at,
         occasion: i.occasion,
+        surprise: !!i.surprise,
         removed: i.deleted_at !== null,
         owner: {
           visible: canSee(db, me, i.owner_id),

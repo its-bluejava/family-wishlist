@@ -39,6 +39,23 @@ export const GUIDE = [
     note: "They aren't told that it was reserved, or that you have it. If they try to remove a gift that's ready to give from their list, they're warned that someone already bought it.",
   },
   {
+    title: "Give something that's not on their list",
+    steps: [
+      "Open [Ready to give](/gifts#ready) and select Add a gift that's not on a list.",
+      "Choose who it's for, name it, and pick the occasion.",
+    ],
+    note: "Nobody else can see it until you select Given.",
+  },
+  {
+    title: "See what's coming up",
+    steps: [
+      "Open the [Events tab](/#events) on the Family page for birthdays and holidays in the next year.",
+      "To add days like Mother's Day or Father's Day, open someone's page and choose what they are to you, like Mom or Dad.",
+      "An event gets a check once you have a gift ready to give that's labeled for it.",
+    ],
+    note: "Only you see the labels you choose.",
+  },
+  {
     title: "Keep track of Christmas",
     steps: ["The [Christmas tab](/gifts#christmas) lists everyone in your families, and checks off each person once you have a gift for them that's ready to give and labeled Christmas."],
   },

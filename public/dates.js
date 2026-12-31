@@ -24,14 +24,51 @@ export const birthdayDate = (person) => `${MONTHS[person.birthMonth - 1]} ${pers
 
 export function birthdayCountdown(person, now) {
   const next = nextBirthday(person, now);
-  if (!next) return "";
-  if (next.days === 0) return "Today!";
-  if (next.days === 1) return "Tomorrow";
-  if (next.days < 60) return `In ${next.days} days`;
-  return `In ${Math.round(next.days / 30.44)} months`;
+  return next ? countdown(next.days) : "";
+}
+
+export function countdown(days) {
+  if (days === 0) return "Today!";
+  if (days === 1) return "Tomorrow";
+  if (days < 60) return `In ${days} days`;
+  return `In ${Math.round(days / 30.44)} months`;
 }
 
 // Christmas gifts count from October 1 to the next, so the list starts fresh each year.
 export function christmasSeasonStart(now = new Date()) {
   return new Date(now.getFullYear() - (now.getMonth() < 9 ? 1 : 0), 9, 1).getTime();
+}
+
+// The day of the month of the nth given weekday (0 is Sunday).
+const nthWeekday = (year, month, weekday, n) => 1 + ((weekday - new Date(year, month, 1).getDay() + 7) % 7) + (n - 1) * 7;
+
+// Holidays for people with a certain label, on their US dates.
+const HOLIDAYS = [
+  { name: "Valentine's Day", label: "partner", on: (y) => new Date(y, 1, 14) },
+  { name: "Mother's Day", label: "mom", on: (y) => new Date(y, 4, nthWeekday(y, 4, 0, 2)) },
+  { name: "Father's Day", label: "dad", on: (y) => new Date(y, 5, nthWeekday(y, 5, 0, 3)) },
+  // The first Sunday after Labor Day, which is the first Monday of September.
+  { name: "Grandparents Day", label: "grandparent", on: (y) => new Date(y, 8, nthWeekday(y, 8, 1, 1) + 6) },
+];
+
+// The next year of birthdays and holidays, soonest first. `occasion` is the
+// gift label that goes with each event.
+export function comingUp(people, now = new Date()) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const event = (date, details) => ({ ...details, date, days: Math.round((date - today) / 86400_000) });
+  const holiday = (on, details) => {
+    const thisYear = on(today.getFullYear());
+    return event(thisYear >= today ? thisYear : on(today.getFullYear() + 1), details);
+  };
+
+  const events = [
+    ...people.filter((p) => p.birthMonth).map((p) => {
+      const { days, turning } = nextBirthday(p, now);
+      const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + days);
+      return event(date, { name: `${p.name}'s birthday`, occasion: "Birthday", people: [p], turning });
+    }),
+    ...HOLIDAYS.map((h) => holiday(h.on, { name: h.name, occasion: h.name, people: people.filter((p) => p.labels.includes(h.label)) })),
+  ].filter((e) => e.people.length);
+  if (people.length) events.push(holiday((y) => new Date(y, 11, 25), { name: "Christmas", occasion: "Christmas", people }));
+  return events.sort((a, b) => a.date - b.date);
 }

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MIGRATIONS, openDatabase } from "../src/db.js";
-import { christmasSeasonStart, nextBirthday } from "../public/dates.js";
+import { christmasSeasonStart, comingUp, nextBirthday } from "../public/dates.js";
 
 const PORT = 8799;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -147,6 +147,51 @@ test("a gift goes from reserved to delivered to given, and its owner only notice
   assert.deepEqual(await views(), before);
 });
 
+test("labels are private to whoever sets them", async () => {
+  const put = async (who, whom, labels) => (await people[who]("PUT", `members/${people[whom].id}/labels`, { labels })).status;
+  const seen = async (who, whom) => (await people[who]("GET", `members/${people[whom].id}`)).body.member.labels;
+  assert.equal(await put("ben", "ana", ["mom", "partner"]), 200);
+  assert.equal(await put("ben", "ana", ["mom"]), 200);
+  assert.deepEqual(await seen("ben", "ana"), ["mom"]);
+  assert.deepEqual((await people.ben("GET", "family")).body.members.find((m) => m.id === people.ana.id).labels, ["mom"]);
+  for (const who of ["ana", "cat"]) assert.deepEqual(await seen(who, "ana"), []);
+  assert.equal(await put("ben", "ana", ["boss"]), 400);
+  assert.equal(await put("ben", "ben", ["dad"]), 404);
+});
+
+test("a gift that's not from the list is hidden from everyone else until it's given", async () => {
+  const views = async () => [
+    (await people.ana("GET", "family")).body, await listOf("ana", "ana"),
+    (await people.cat("GET", "family")).body, await listOf("cat", "ana"), await listOf("ben", "ana"),
+  ];
+  const before = await views();
+  const gift = { ownerId: people.ana.id, name: "Telescope", description: "", link: "", occasion: "Birthday" };
+  assert.equal((await people.ben("POST", "gifts", { ...gift, ownerId: people.ben.id })).status, 400);
+  assert.equal((await people.ben("POST", "gifts", { ...gift, ownerId: 999 })).status, 400);
+  const { id } = (await people.ben("POST", "gifts", gift)).body;
+  assert.deepEqual(await views(), before);
+  const mine = (await people.ben("GET", "gifts")).body.gifts.find((g) => g.id === id);
+  assert.deepEqual([mine.surprise, mine.delivered, mine.occasion], [true, true, "Birthday"]);
+
+  // Trying the item's number gives nothing away either.
+  const { ownerId, ...item } = gift;
+  assert.equal((await people.ana("PUT", `items/${id}`, item)).status, 404);
+  assert.equal((await people.ana("DELETE", `items/${id}`)).status, 404);
+  assert.equal((await people.ana("GET", `items/${id}/bought`)).status, 404);
+  assert.equal((await people.ana("POST", `items/${id}/reserve`)).status, 404);
+  assert.equal((await people.cat("POST", `items/${id}/reserve`)).status, 404);
+  assert.equal((await people.cat("PUT", `gifts/${id}`, gift)).status, 404);
+  assert.equal((await people.cat("DELETE", `gifts/${id}`)).status, 404);
+  assert.equal((await people.ben("POST", `items/${id}/not-delivered`)).status, 404);
+
+  assert.equal((await people.ben("PUT", `gifts/${id}`, { ...gift, name: "Binoculars" })).status, 200);
+  assert.equal((await people.ben("POST", `items/${id}/given`)).status, 200);
+  assert.equal((await listOf("ana", "ana")).find((i) => i.name === "Binoculars").given, true);
+  await people.ben("POST", `items/${id}/not-given`);
+  assert.equal((await people.ben("DELETE", `gifts/${id}`)).status, 200);
+  assert.deepEqual(await views(), before);
+});
+
 test("only owners change their items, and the giver keeps a removed one", async () => {
   const gift = (await people.ben("GET", "gifts")).body.gifts[0];
   assert.equal((await people.cat("PUT", `items/${gift.id}`, { name: "Mine" })).status, 404);
@@ -273,6 +318,19 @@ test("other sites can't act for you, and password guessing is slowed", async () 
   const guesser = client();
   for (let i = 0; i < 10; i++) assert.equal((await guesser("POST", "login", { username: "ana", password: pw("0") })).status, 401);
   assert.equal((await guesser("POST", "login", { username: "ana", password: pw("z") })).status, 429);
+});
+
+test("events cover the year ahead, with holidays for the right people", () => {
+  const p = (name, labels, more) => ({ name, labels, ...more });
+  const list = (people, ...on) => comingUp(people, new Date(...on)).map((e) => `${e.name} ${e.date.getFullYear()}-${e.date.getMonth() + 1}-${e.date.getDate()} ${e.days}`);
+  const all = [p("Mo", ["mom"]), p("Da", ["dad"], { birthMonth: 1, birthDay: 2 }), p("Gr", ["grandparent"]), p("Pa", ["partner"])];
+  assert.deepEqual(list(all, 2026, 11, 31, 15), [
+    "Da's birthday 2027-1-2 2", "Valentine's Day 2027-2-14 45", "Mother's Day 2027-5-9 129",
+    "Father's Day 2027-6-20 171", "Grandparents Day 2027-9-12 255", "Christmas 2027-12-25 359",
+  ]);
+  assert.match(list(all, 2026, 5, 21, 9)[0], /^Father's Day 2026-6-21 0$/); // Still listed on the day.
+  assert.deepEqual(list([p("X", [])], 2026, 0, 1), ["Christmas 2026-12-25 358"]);
+  assert.deepEqual(list([], 2026, 0, 1), []);
 });
 
 test("the Christmas list starts fresh each October", () => {
