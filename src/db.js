@@ -87,6 +87,10 @@ export const MIGRATIONS = [
      month INTEGER NOT NULL, day INTEGER NOT NULL, year INTEGER,
      PRIMARY KEY (member_id, other_id)
    ) WITHOUT ROWID;`,
+
+  // These occasions and the grandparent label are no longer offered.
+  `UPDATE items SET occasion = 'Other' WHERE occasion IN ('Hanukkah', 'Wedding', 'Graduation', 'Grandparents Day');
+   DELETE FROM labels WHERE label = 'grandparent';`,
 ];
 
 export function openDatabase(dir = process.env.DATA_DIR ?? "data") {

@@ -293,15 +293,22 @@ test("updating a site from before families keeps everyone together", () => {
     INSERT INTO settings VALUES ('invite', 'oldcode');
     INSERT INTO members (username, name, password_hash, is_admin) VALUES ('a', 'A', 'x:y', 1), ('b', 'B', 'x:y', 0);
     INSERT INTO items (owner_id, name, reserved_by, received_at) VALUES (2, 'Kite', 1, 5);`);
+  // As left by the version that still had Grandparents Day.
+  MIGRATIONS.slice(1, 7).forEach((sql) => before.exec(sql));
+  before.exec(`PRAGMA user_version = 7;
+    UPDATE items SET occasion = 'Grandparents Day';
+    INSERT INTO labels VALUES (1, 2, 'grandparent'), (1, 2, 'mom');`);
   before.close();
 
   const db = openDatabase(old);
   assert.deepEqual({ ...db.get(`SELECT name, invite FROM families`) }, { name: "Our family", invite: "oldcode" });
   assert.equal(db.get(`SELECT COUNT(*) AS n FROM memberships`).n, 2);
+  assert.equal(db.get(`SELECT occasion FROM items`).occasion, "Other");
+  assert.deepEqual(db.all(`SELECT label FROM labels`).map((l) => l.label), ["mom"]);
   assert.deepEqual({ ...db.get(`SELECT reserved_by, delivered_at, given_at FROM items`) }, { reserved_by: 1, delivered_at: 5, given_at: null });
   db.close();
   openDatabase(old).close(); // Opening again changes nothing.
-  assert.equal(readdirSync(old).filter((f) => f.startsWith("before-update-2-")).length, 1);
+  assert.equal(readdirSync(old).filter((f) => f.startsWith("before-update-8-")).length, 1);
   rmSync(old, { recursive: true });
 });
 
@@ -338,10 +345,10 @@ test("other sites can't act for you, and password guessing is slowed", async () 
 test("events cover the year ahead, with holidays for the right people", () => {
   const p = (name, labels, more) => ({ name, labels, ...more });
   const list = (people, ...on) => comingUp(people, new Date(...on)).map((e) => `${e.name} ${e.date.getFullYear()}-${e.date.getMonth() + 1}-${e.date.getDate()} ${e.days}`);
-  const all = [p("Mo", ["mom"]), p("Da", ["dad"], { birthMonth: 1, birthDay: 2 }), p("Gr", ["grandparent"]), p("Pa", ["partner"])];
+  const all = [p("Mo", ["mom"]), p("Da", ["dad"], { birthMonth: 1, birthDay: 2 }), p("Pa", ["partner"])];
   assert.deepEqual(list(all, 2026, 11, 31, 15), [
     "Da's birthday 2027-1-2 2", "Valentine's Day 2027-2-14 45", "Mother's Day 2027-5-9 129",
-    "Father's Day 2027-6-20 171", "Grandparents Day 2027-9-12 255", "Christmas 2027-12-25 359",
+    "Father's Day 2027-6-20 171", "Christmas 2027-12-25 359",
   ]);
   assert.match(list(all, 2026, 5, 21, 9)[0], /^Father's Day 2026-6-21 0$/); // Still listed on the day.
   assert.deepEqual(list([p("X", [])], 2026, 0, 1), ["Christmas 2026-12-25 358"]);

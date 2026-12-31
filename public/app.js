@@ -331,7 +331,7 @@ async function resetPage() {
 
 // ---------------------------------------------------------------- family
 
-const LABELS = { mom: "Mom", dad: "Dad", grandparent: "Grandparent", partner: "Partner" };
+const LABELS = { mom: "Mom", dad: "Dad", partner: "Partner" };
 
 const familyTabs = (events) =>
   h("nav", { class: "switch tabs", "aria-label": "Family" },
@@ -370,7 +370,7 @@ async function eventsPage() {
             h("p", { class: "when" }, h("strong", {}, countdown(e.days)),
               ` ${MONTHS[e.date.getMonth()]} ${e.date.getDate()}${count(e)}`))))
       : h("div", { class: "empty" }, h("p", {}, "Nothing coming up yet.")),
-    h("p", { class: "hint" }, "To see Mother's Day, Father's Day, Grandparents Day or Valentine's Day here, open someone's page and choose what they are to you."),
+    h("p", { class: "hint" }, "To see Mother's Day, Father's Day or Valentine's Day here, open someone's page and choose what they are to you."),
   ]];
 }
 

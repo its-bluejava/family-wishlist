@@ -91,7 +91,7 @@ named `before-update-...db`.
 - A gift goes from reserved, to ready to give (the giver has it, and can label it with an occasion), to given.
   Only then does it leave the owner's wishlist. An owner who tries to remove a gift that is ready to give is warned that it was bought.
 - Givers can add gifts that aren't from a wishlist. Nobody else sees them until they're marked given.
-- Labels like Mom and Dad are private to whoever sets them. They add Mother's Day, Father's Day, Grandparents Day and
+- Labels like Mom and Dad are private to whoever sets them. They add Mother's Day, Father's Day and
   Valentine's Day (US dates) to that person's Events. Partner also takes an anniversary date. The holidays are listed in `public/dates.js`.
 - The Christmas tab checks off everyone the viewer has a Christmas gift ready for, and starts fresh every October 1.
 - If an owner removes an item someone has reserved, the giver still sees it, with a note.

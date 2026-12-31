@@ -6,11 +6,8 @@ const FAILURE_WINDOW = 15 * 60_000;
 const MAX_FAILURES = 10;
 const MAX_BODY = 64 * 1024;
 const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves", "sharks"];
-const LABELS = ["mom", "dad", "grandparent", "partner"];
-const OCCASIONS = [
-  "Christmas", "Hanukkah", "Birthday", "Valentine's Day", "Mother's Day", "Father's Day", "Grandparents Day",
-  "Anniversary", "Wedding", "Graduation", "Other",
-];
+const LABELS = ["mom", "dad", "partner"];
+const OCCASIONS = ["Christmas", "Birthday", "Valentine's Day", "Mother's Day", "Father's Day", "Anniversary", "Other"];
 
 class HttpError extends Error {
   constructor(status, message) {

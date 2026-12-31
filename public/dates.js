@@ -47,8 +47,6 @@ const HOLIDAYS = [
   { name: "Valentine's Day", label: "partner", on: (y) => new Date(y, 1, 14) },
   { name: "Mother's Day", label: "mom", on: (y) => new Date(y, 4, nthWeekday(y, 4, 0, 2)) },
   { name: "Father's Day", label: "dad", on: (y) => new Date(y, 5, nthWeekday(y, 5, 0, 3)) },
-  // The first Sunday after Labor Day, which is the first Monday of September.
-  { name: "Grandparents Day", label: "grandparent", on: (y) => new Date(y, 8, nthWeekday(y, 8, 1, 1) + 6) },
 ];
 
 // The next year of birthdays and holidays, soonest first. `occasion` is the
