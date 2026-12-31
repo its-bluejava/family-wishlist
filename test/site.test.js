@@ -1,7 +1,8 @@
-// Runs the real Worker and a throwaway local database, then talks to it over HTTP.
+// Runs the real server with a throwaway database, then talks to it over HTTP.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,19 +14,20 @@ const dir = mkdtempSync(join(tmpdir(), "wishlist-test-"));
 let server;
 
 before(async () => {
-  server = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--persist-to", dir], { detached: true, stdio: "ignore" });
+  server = spawn(process.execPath, ["src/server.js"], { env: { ...process.env, PORT, DATA_DIR: dir }, stdio: ["ignore", "ignore", "inherit"] });
   for (let i = 0; i < 120; i++) {
     if (await fetch(`${BASE}/api/state`).then((r) => r.ok, () => false)) return;
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 50));
   }
   throw new Error("The local server did not start.");
 });
-after(() => {
-  process.kill(-server.pid);
+after(async () => {
+  server.kill();
+  await once(server, "exit");
   rmSync(dir, { recursive: true, force: true });
 });
 
-const key = (c) => c.repeat(64);
+const pw = (c) => c.repeat(10);
 function client() {
   let cookie = "";
   return async (method, path, body, headers = {}) => {
@@ -48,20 +50,21 @@ test("the first person becomes organizer, and others need the invite", async () 
   assert.equal((await anyone("GET", "family")).status, 401);
 
   people.ana = client();
-  const ana = (await people.ana("POST", "signup", { username: "Ana", name: "Ana", key: key("a") })).body.me;
+  const ana = (await people.ana("POST", "signup", { username: "Ana", name: "Ana", password: pw("a") })).body.me;
   assert.equal(ana.isAdmin, true);
   people.ana.id = ana.id;
-  assert.equal((await anyone("POST", "signup", { username: "eve", name: "Eve", key: key("e"), invite: "guess" })).status, 403);
-  assert.equal((await anyone("POST", "signup", { username: "eve", name: "Eve", key: key("e") })).status, 403);
+  assert.equal((await anyone("POST", "signup", { username: "eve", name: "Eve", password: pw("e"), invite: "guess" })).status, 403);
+  assert.equal((await anyone("POST", "signup", { username: "eve", name: "Eve", password: pw("e") })).status, 403);
 
   const { code } = (await people.ana("GET", "invite")).body;
   for (const name of ["ben", "cat"]) {
     people[name] = client();
-    const { me } = (await people[name]("POST", "signup", { username: name, name, key: key("b"), invite: code })).body;
+    const { me } = (await people[name]("POST", "signup", { username: name, name, password: pw("b"), invite: code })).body;
     assert.equal(me.isAdmin, false);
     people[name].id = me.id;
   }
-  assert.equal((await client()("POST", "signup", { username: "BEN", name: "x", key: key("b"), invite: code })).status, 409);
+  assert.equal((await client()("POST", "signup", { username: "dan", name: "x", password: "short", invite: code })).status, 400);
+  assert.equal((await client()("POST", "signup", { username: "BEN", name: "x", password: pw("b"), invite: code })).status, 409);
   assert.equal((await people.ben("GET", "invite")).status, 403);
   assert.equal((await people.ben("DELETE", `members/${people.cat.id}`)).status, 403);
 });
@@ -134,11 +137,35 @@ test("reset links work once and log out old devices", async () => {
   const { token } = (await people.ana("POST", `members/${people.cat.id}/reset`)).body;
   const cat = client();
   assert.equal((await cat("POST", "reset/lookup", { token })).body.username, "cat");
-  assert.equal((await cat("POST", "reset", { token, key: key("c") })).status, 200);
-  assert.equal((await cat("POST", "reset", { token, key: key("d") })).status, 404);
+  assert.equal((await cat("POST", "reset", { token, password: pw("c") })).status, 200);
+  assert.equal((await cat("POST", "reset", { token, password: pw("d") })).status, 404);
   assert.equal((await people.cat("GET", "family")).status, 401);
-  assert.equal((await client()("POST", "login", { username: "cat", key: key("b") })).status, 401);
-  assert.equal((await people.cat("POST", "login", { username: "CAT", key: key("c") })).status, 200);
+  assert.equal((await client()("POST", "login", { username: "cat", password: pw("b") })).status, 401);
+  assert.equal((await people.cat("POST", "login", { username: "CAT", password: pw("c") })).status, 200);
+});
+
+test("changing a password needs the old one", async () => {
+  assert.equal((await people.ben("PUT", "me/password", { password: pw("x"), newPassword: pw("n") })).status, 400);
+  assert.equal((await people.ben("PUT", "me/password", { password: pw("b"), newPassword: pw("n") })).status, 200);
+  assert.equal((await people.ben("GET", "family")).status, 200);
+  assert.equal((await client()("POST", "login", { username: "ben", password: pw("b") })).status, 401);
+});
+
+test("a locked-out organizer can reset from the server", async () => {
+  const out = execFileSync(process.execPath, ["src/reset-link.js", "Ana"], { env: { ...process.env, DATA_DIR: dir }, stdio: ["ignore", "pipe", "ignore"] });
+  const token = String(out).match(/reset#(\w+)/)[1];
+  assert.equal((await people.ana("POST", "reset", { token, password: pw("z") })).status, 200);
+});
+
+test("cookies are https-only behind the tunnel, and only site files are served", async () => {
+  const r = await fetch(`${BASE}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Forwarded-Proto": "https" },
+    body: JSON.stringify({ username: "ana", password: pw("z") }),
+  });
+  assert.match(r.headers.get("set-cookie"), /HttpOnly.*Secure/);
+  assert.match(await (await fetch(`${BASE}/my-list`)).text(), /<!doctype html>/);
+  for (const path of ["/..%2fsrc/api.js", "/src/api.js", "/data/wishlist.db"]) assert.equal((await fetch(BASE + path)).status, 404);
 });
 
 test("removing someone frees what they had reserved", async () => {
@@ -152,8 +179,8 @@ test("removing someone frees what they had reserved", async () => {
 test("other sites can't act for you, and password guessing is slowed", async () => {
   assert.equal((await people.ben("POST", "items", { name: "x" }, { Origin: "https://evil.example" })).status, 403);
   const guesser = client();
-  for (let i = 0; i < 10; i++) assert.equal((await guesser("POST", "login", { username: "ben", key: key("0") })).status, 401);
-  assert.equal((await guesser("POST", "login", { username: "ben", key: key("b") })).status, 429);
+  for (let i = 0; i < 10; i++) assert.equal((await guesser("POST", "login", { username: "ana", password: pw("0") })).status, 401);
+  assert.equal((await guesser("POST", "login", { username: "ana", password: pw("z") })).status, 429);
 });
 
 test("birthday countdowns", () => {

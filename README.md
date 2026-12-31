@@ -3,46 +3,83 @@
 A private site where a family keeps wishlists, birthdays and sizes, and quietly
 reserves gifts so nobody buys the same thing twice.
 
-It runs on Cloudflare: one Worker (`src/`), static pages (`public/`) and a D1
-database. The Worker creates its own tables on first use.
+It runs in Docker on a home server, keeps its data in one SQLite file, and has
+no dependencies beyond Node. A Cloudflare Tunnel puts it on your domain, so no
+port on your router has to be opened.
 
-## Put it online
+## Set it up
 
-### From GitHub (updates go live when the code changes)
+You need Docker with Compose, and a domain on Cloudflare.
 
-1. Create a free account at https://dash.cloudflare.com.
-2. Open **Workers & Pages**, select **Create application**, then **GitHub**, and pick this repository.
-3. Keep the project name `family-wishlist` and the deploy command `npx wrangler deploy`, then deploy.
+**1. Start the site at home**
 
-### From your computer
+    git clone https://github.com/its-bluejava/family-wishlist.git
+    cd family-wishlist
+    docker compose up -d --build
 
-Install Node.js 22 or newer, then in this folder:
+Open `http://YOUR-SERVER:3000` and create your account. **The first account
+becomes the family organizer**, so do this before the site is public. If port
+3000 is taken, put `LAN_PORT=3100` (or any free port) in a file named `.env`.
 
-    npm install
-    npx wrangler login
-    npm run deploy
+**2. Create the tunnel**
 
-The first deploy creates the database, and prints the site's address. If it
-complains that the database has no ID, create a D1 database named
-`family-wishlist` in the dashboard and add its ID as `"database_id"` next to
-`"database_name"` in `wrangler.jsonc`.
+In the [Cloudflare dashboard](https://dash.cloudflare.com), go to **Networking >
+Tunnels** and select **Create Tunnel**. Name it, and copy the long token from
+the command it shows under **Install and Run**. Don't run that command: Compose
+runs the tunnel for you.
 
-### Right after the first deploy
+    cp .env.example .env
+    chmod 600 .env
+    nano .env                 # paste the token after TUNNEL_TOKEN=
+    docker compose up -d
 
-Open the site and create your account straight away: **the first account becomes
-the family organizer.** Then use Settings > Get invite link to bring in everyone else.
+**3. Point your subdomain at it**
+
+Open the tunnel in the dashboard. Under **Routes**, select **Add route**, then
+**Published application**. Enter the subdomain, choose your domain, and set the
+Service URL to:
+
+    http://wishlist:3000
+
+Cloudflare adds the DNS record and handles HTTPS.
+
+**4. Invite the family**
+
+Log in at the new public address and use Settings > Get invite link. Do it
+there and not on the home network address, because the link uses whichever
+address you are on.
+
+### If you already run a tunnel or reverse proxy
+
+Leave out `.env` and point yours at port 3000 on the server. A reverse proxy
+must pass on the original `Host` header and set `X-Forwarded-Proto`.
+
+## Look after it
+
+| To | Run |
+| --- | --- |
+| Update | `git pull && docker compose up -d --build` |
+| See what's happening | `docker compose logs -f` |
+| Reset the organizer's password | `docker compose exec wishlist node src/reset-link.js USERNAME` |
+
+To back up, stop the site for a moment and copy its data out:
+
+    docker compose stop wishlist
+    docker compose cp wishlist:/data ./backup
+    docker compose start wishlist
+
+`docker compose down` keeps the data. `docker compose down -v` deletes it.
 
 ## How it behaves
 
 - The owner of a list is never told that something is reserved. Everyone else sees "Reserved", but not by whom.
 - The person who reserved a gift marks it received. It then shows as received on the owner's list.
 - If an owner removes an item someone has reserved, the giver still sees it, with a note.
-- The site sends no email. The organizer creates reset links for forgotten passwords. If the
-  organizer is locked out, the database has to be edited from the Cloudflare dashboard.
+- The site sends no email. The organizer creates reset links for forgotten passwords.
 
 ## Work on it
 
-    npm run dev    # local copy with its own database
-    npm test       # runs the Worker locally and tests it over HTTP
+With Node 24 or newer, and nothing to install:
 
-To back up the data: `npx wrangler d1 export family-wishlist --remote --output backup.sql`
+    npm start    # http://localhost:3000, data in ./data
+    npm test     # runs the server with a throwaway database

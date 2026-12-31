@@ -1,4 +1,4 @@
-import { api, passwordKey } from "./api.js";
+import { api } from "./api.js";
 import { MONTHS, nextBirthday, birthdayDate, birthdayCountdown } from "./dates.js";
 
 const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves"];
@@ -223,7 +223,7 @@ function loginPage() {
         {
           submit: "Log in",
           onsubmit: async ({ username, password }) => {
-            ({ me } = await api("POST", "login", { username, key: await passwordKey(username, password) }));
+            ({ me } = await api("POST", "login", { username, password }));
             await render();
           },
         },
@@ -256,7 +256,7 @@ function joinPage() {
               name: values.name,
               username: values.username,
               invite,
-              key: await passwordKey(values.username, password),
+              password,
             }));
             needsSetup = false;
             await go("/settings");
@@ -284,7 +284,7 @@ async function resetPage() {
           submit: "Save and log in",
           onsubmit: async (values) => {
             const password = matchingPassword(values);
-            ({ me } = await api("POST", "reset", { token, key: await passwordKey(username, password) }));
+            ({ me } = await api("POST", "reset", { token, password }));
             await go("/");
           },
         },
@@ -554,8 +554,8 @@ async function settingsPage() {
       onsubmit: async (values, element) => {
         const next = matchingPassword(values);
         await api("PUT", "me/password", {
-          key: await passwordKey(me.username, values.current),
-          newKey: await passwordKey(me.username, next),
+          password: values.current,
+          newPassword: next,
         });
         element.reset();
         toast("Password changed. Other devices are logged out.");

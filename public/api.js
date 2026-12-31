@@ -17,22 +17,3 @@ export async function api(method, path, body) {
   }
   return data;
 }
-
-// Stretching a password is deliberately slow, which protects it if the database
-// ever leaks. It runs here because the free hosting plan allows the server only
-// a few milliseconds per request. The username is the salt, so it can't change.
-export async function passwordKey(username, password) {
-  const encode = (s) => new TextEncoder().encode(s);
-  const material = await crypto.subtle.importKey("raw", encode(password.normalize("NFKC")), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      hash: "SHA-256",
-      salt: encode(`family-wishlist:${username.trim().toLowerCase()}`),
-      iterations: 600_000,
-    },
-    material,
-    256,
-  );
-  return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}

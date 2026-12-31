@@ -1,0 +1,26 @@
+name: family-wishlist
+
+services:
+  wishlist:
+    build: .
+    restart: unless-stopped
+    volumes:
+      - data:/data
+    ports:
+      # For opening the site inside your home network. The left number can change.
+      - "${LAN_PORT:-3000}:3000"
+
+  # Connects the site to your Cloudflare domain without opening a port on your router.
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    depends_on:
+      wishlist:
+        condition: service_healthy
+    profiles: [public]
+
+volumes:
+  data:

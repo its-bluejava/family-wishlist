@@ -1,0 +1,76 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+// Each entry runs once, in order. To change the database later, add a new
+// entry at the end; never edit one that is already in use.
+const MIGRATIONS = [
+  `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+   CREATE TABLE members (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     username TEXT NOT NULL UNIQUE,
+     name TEXT NOT NULL,
+     password_hash TEXT NOT NULL,
+     is_admin INTEGER NOT NULL DEFAULT 0,
+     birth_month INTEGER, birth_day INTEGER, birth_year INTEGER,
+     size_shirt TEXT NOT NULL DEFAULT '',
+     size_pants TEXT NOT NULL DEFAULT '',
+     size_shoe TEXT NOT NULL DEFAULT '',
+     size_notes TEXT NOT NULL DEFAULT '',
+     paper TEXT NOT NULL DEFAULT 'stripes'
+   );
+   CREATE TABLE sessions (
+     token_hash TEXT PRIMARY KEY,
+     member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+     expires_at INTEGER NOT NULL
+   );
+   CREATE TABLE resets (
+     token_hash TEXT PRIMARY KEY,
+     member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+     expires_at INTEGER NOT NULL
+   );
+   CREATE TABLE items (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     owner_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     description TEXT NOT NULL DEFAULT '',
+     link TEXT NOT NULL DEFAULT '',
+     reserved_by INTEGER REFERENCES members(id) ON DELETE SET NULL,
+     received_at INTEGER,
+     deleted_at INTEGER
+   );
+   CREATE INDEX items_owner ON items(owner_id);
+   CREATE INDEX items_reserved ON items(reserved_by);`,
+];
+
+export function openDatabase(dir = process.env.DATA_DIR ?? "data") {
+  mkdirSync(dir, { recursive: true });
+  const sqlite = new DatabaseSync(join(dir, "wishlist.db"));
+  sqlite.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;`);
+
+  const db = {
+    get: (sql, ...values) => sqlite.prepare(sql).get(...values),
+    all: (sql, ...values) => sqlite.prepare(sql).all(...values),
+    // Runs a change and returns how many rows it affected.
+    run: (sql, ...values) => Number(sqlite.prepare(sql).run(...values).changes),
+    transaction(work) {
+      sqlite.exec("BEGIN IMMEDIATE");
+      try {
+        const result = work();
+        sqlite.exec("COMMIT");
+        return result;
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    close: () => sqlite.close(),
+  };
+
+  db.transaction(() => {
+    const { user_version: version } = db.get(`PRAGMA user_version`);
+    MIGRATIONS.slice(version).forEach((sql) => sqlite.exec(sql));
+    sqlite.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
+  });
+  return db;
+}
