@@ -88,9 +88,9 @@ named `before-update-...db`.
 ## How it behaves
 
 - The owner of a list is never told that something is reserved. Everyone else sees "Reserved", but not by whom.
-- A gift goes from reserved, to delivered (it reached the giver, who can label it with an occasion), to given.
-  Only then does it leave the owner's wishlist. An owner who tries to remove a delivered gift is warned that it was bought.
-- The Christmas tab checks off everyone the viewer has a delivered Christmas gift for, and starts fresh every October 1.
+- A gift goes from reserved, to ready to give (the giver has it, and can label it with an occasion), to given.
+  Only then does it leave the owner's wishlist. An owner who tries to remove a gift that is ready to give is warned that it was bought.
+- The Christmas tab checks off everyone the viewer has a Christmas gift ready for, and starts fresh every October 1.
 - If an owner removes an item someone has reserved, the giver still sees it, with a note.
 - The site sends no email. The organizer creates reset links for forgotten passwords.
 

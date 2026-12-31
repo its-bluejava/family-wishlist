@@ -491,19 +491,20 @@ async function myListPage() {
 
 // ---------------------------------------------------------------- gifts I'm giving
 
-const GIFT_TABS = ["reserved", "delivered", "christmas"];
+// "Ready to give" is stored as "delivered" on the server.
+const GIFT_TABS = ["reserved", "ready", "christmas"];
 
 async function giftsPage() {
   const { gifts, occasions } = await api("GET", "gifts");
   const given = gifts.filter((g) => g.givenAt);
-  const delivered = gifts.filter((g) => g.delivered && !g.givenAt);
+  const ready = gifts.filter((g) => g.delivered && !g.givenAt);
   const reserved = gifts.filter((g) => !g.delivered);
   // The tab is in the address, so going back and refreshing keep it.
   const tab = GIFT_TABS.find((t) => location.hash === `#${t}`) ?? "reserved";
   const tabLink = (id, label) => h("a", { href: `/gifts#${id}`, "aria-current": tab === id ? "page" : null }, label);
   const build = {
     reserved: () => reservedTab(reserved, occasions),
-    delivered: () => deliveredTab(delivered, given, occasions),
+    ready: () => readyTab(ready, given, occasions),
     christmas: () => christmasTab(gifts),
   };
 
@@ -512,7 +513,7 @@ async function giftsPage() {
     h("p", { class: "lead" }, "Only you can see this page."),
     h("nav", { class: "switch tabs", "aria-label": "Gifts to give" },
       tabLink("reserved", `Reserved (${reserved.length})`),
-      tabLink("delivered", `Delivered (${delivered.length})`),
+      tabLink("ready", `Ready to give (${ready.length})`),
       tabLink("christmas", "Christmas")),
     ...(await build[tab]()),
   ]];
@@ -554,18 +555,18 @@ function giftsByPerson(gifts, actions) {
 }
 
 function reservedTab(gifts, occasions) {
-  const deliver = (gift) =>
-    openDialog("Has it been delivered to you?", (close) =>
+  const haveIt = (gift) =>
+    openDialog("Do you have it now?", (close) =>
       form(
         {
           submit: "Yes, I have it",
           cancel: close,
           onsubmit: ({ occasion }) => {
             close();
-            return changeGift(gift, "delivered", "Moved to Delivered.", { body: { occasion }, undo: "not-delivered" });
+            return changeGift(gift, "delivered", "Moved to Ready to give.", { body: { occasion }, undo: "not-delivered" });
           },
         },
-        h("p", {}, `“${gift.name}” moves to your Delivered tab until you give it to ${gift.owner.name}.`),
+        h("p", {}, `“${gift.name}” moves to your Ready to give tab until you give it to ${gift.owner.name}.`),
         field("What's it for?", occasionSelect(occasions, ""), "You can change this later."),
       ),
     );
@@ -573,12 +574,12 @@ function reservedTab(gifts, occasions) {
     return [h("div", { class: "empty" }, h("p", {}, "Nothing reserved right now. ", h("a", { href: "/" }, "Pick someone"), " and look through their list."))];
   }
   return giftsByPerson(gifts, (gift) => [
-    h("button", { class: "primary", onclick: () => deliver(gift), "aria-label": `Mark ${gift.name} as delivered` }, "Delivered"),
+    h("button", { class: "primary", onclick: () => haveIt(gift), "aria-label": `I have it: ${gift.name}` }, "I have it"),
     h("button", { onclick: () => changeGift(gift, "release", "No longer reserved."), "aria-label": `Un-reserve ${gift.name}` }, "Un-reserve"),
   ]);
 }
 
-function deliveredTab(gifts, given, occasions) {
+function readyTab(gifts, given, occasions) {
   const give = (gift) =>
     confirmDialog({
       title: `Has ${gift.owner.name} been given it?`,
@@ -599,7 +600,7 @@ function deliveredTab(gifts, given, occasions) {
           h("button", { class: "primary", onclick: () => give(gift), "aria-label": `Mark ${gift.name} as given` }, "Given"),
           h("button", { onclick: () => changeGift(gift, "not-delivered", "Moved back to Reserved."), "aria-label": `Move ${gift.name} back to reserved` }, "Move back"),
         ])
-      : [h("div", { class: "empty" }, h("p", {}, "No gifts on hand. When something you reserved arrives, mark it Delivered and it shows up here."))]),
+      : [h("div", { class: "empty" }, h("p", {}, "Nothing here yet. Once you have something you reserved, select I have it and it shows up here."))]),
     given.length > 0 &&
       h("details", {}, h("summary", {}, `Gifts you've given (${given.length})`),
         h("ul", { class: "plain" }, given.map((g) =>
@@ -607,7 +608,7 @@ function deliveredTab(gifts, given, occasions) {
   ];
 }
 
-// Checks off everyone you have a delivered Christmas gift for.
+// Checks off everyone you have a Christmas gift ready for.
 async function christmasTab(gifts) {
   const { families, view, members } = await api("GET", "family");
   const start = christmasSeasonStart();
@@ -626,7 +627,7 @@ async function christmasTab(gifts) {
           h("div", { class: "item-text" },
             h("h3", {}, h("a", { href: `/family/${p.id}` }, p.name)),
             h("p", { class: "quiet" }, p.gifts.length ? p.gifts.map((g) => g.name).join(", ") : "Nothing yet"))))),
-      h("p", { class: "hint" }, "A name is checked off once a gift for them is delivered and labeled Christmas. The list starts fresh every October 1.")),
+      h("p", { class: "hint" }, "A name is checked off once a gift for them is ready to give and labeled Christmas. The list starts fresh every October 1.")),
   ];
 }
 
