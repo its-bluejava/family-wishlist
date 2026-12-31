@@ -77,8 +77,16 @@ const ROUTES = [
   ["POST", /^\/api\/items\/(\d+)\/received$/, markReceived, "member"],
   ["POST", /^\/api\/items\/(\d+)\/not-received$/, undoReceived, "member"],
   ["GET", /^\/api\/gifts$/, getGifts, "member"],
-  ["GET", /^\/api\/invite$/, getInvite, "admin"],
-  ["POST", /^\/api\/invite$/, renewInvite, "admin"],
+  ["PUT", /^\/api\/me\/view$/, setView, "member"],
+  ["POST", /^\/api\/invite\/lookup$/, lookupInvite, "anyone"],
+  ["POST", /^\/api\/invite\/join$/, joinFamily, "member"],
+  ["GET", /^\/api\/organizer$/, getOrganizer, "admin"],
+  ["POST", /^\/api\/families$/, addFamily, "admin"],
+  ["PUT", /^\/api\/families\/(\d+)$/, renameFamily, "admin"],
+  ["DELETE", /^\/api\/families\/(\d+)$/, deleteFamily, "admin"],
+  ["POST", /^\/api\/families\/(\d+)\/invite$/, renewInvite, "admin"],
+  ["PUT", /^\/api\/families\/(\d+)\/members\/(\d+)$/, addToFamily, "admin"],
+  ["DELETE", /^\/api\/families\/(\d+)\/members\/(\d+)$/, removeFromFamily, "admin"],
   ["POST", /^\/api\/members\/(\d+)\/reset$/, createReset, "admin"],
   ["DELETE", /^\/api\/members\/(\d+)$/, removeMember, "admin"],
 ];
@@ -98,8 +106,8 @@ async function route(request, path, db) {
 
     const me = currentMember(request, db);
     if (access !== "anyone" && !me) fail(401, "Please log in.");
-    if (access === "admin" && !me.is_admin) fail(403, "Only the family organizer can do that.");
-    return handler({ request, db, body, me, id: match[1] && Number(match[1]) });
+    if (access === "admin" && !me.is_admin) fail(403, "Only the organizer can do that.");
+    return handler({ request, db, body, me, id: Number(match[1]), otherId: Number(match[2]) });
   }
   fail(404, "Not found.");
 }
@@ -194,10 +202,20 @@ const publicProfile = (m) => ({
   paper: m.paper,
 });
 const sizes = (m) => ({ shirt: m.size_shirt, pants: m.size_pants, shoe: m.size_shoe, notes: m.size_notes });
-const ownProfile = (m) => ({ ...publicProfile(m), username: m.username, isAdmin: !!m.is_admin, sizes: sizes(m) });
+const ownProfile = (m) => ({ ...publicProfile(m), username: m.username, isAdmin: !!m.is_admin, sizes: sizes(m), general: m.general });
 const getMemberRow = (db, id) => db.get(`SELECT * FROM members WHERE id = ?`, id);
-const getInviteCode = (db) => db.get(`SELECT value FROM settings WHERE key = 'invite'`)?.value;
-const setInviteCode = (db, code) => db.run(`INSERT OR REPLACE INTO settings (key, value) VALUES ('invite', ?)`, code);
+const familyByInvite = (db, code) => db.get(`SELECT id, name FROM families WHERE invite = ?`, text(code, "Invite", 100));
+const join = (db, familyId, memberId) =>
+  db.run(`INSERT OR IGNORE INTO memberships (family_id, member_id) VALUES (?, ?)`, familyId, memberId);
+
+// People only see those they share at least one family with.
+const canSee = (db, me, id) =>
+  id === me.id ||
+  !!db.get(
+    `SELECT 1 FROM memberships a JOIN memberships b ON b.family_id = a.family_id
+     WHERE a.member_id = ? AND b.member_id = ?`,
+    me.id, id,
+  );
 
 // ---------------------------------------------------------------- accounts
 
@@ -210,11 +228,12 @@ async function signup({ request, db, body }) {
   const username = readUsername(body.username);
   const name = text(body.name, "Name", 60, { required: true });
   const password = readNewPassword(body.password);
+  const familyName = text(body.familyName, "Family name", 60) || "Our family";
+  // Returns the family to join, or null for the very first account, which
+  // sets up the site and needs no invite.
   const checkInvite = () => {
-    // The very first account sets up the family and needs no invite.
-    const first = !db.get(`SELECT 1 FROM members`);
-    if (!first && body.invite !== getInviteCode(db)) fail(403, "You need a current invite link from your family organizer.");
-    return first;
+    if (!db.get(`SELECT 1 FROM members`)) return null;
+    return familyByInvite(db, body.invite) ?? fail(403, "You need a current invite link from your family organizer.");
   };
   checkInvite(); // Turn strangers away before doing the slow hashing.
   const hash = await hashPassword(password);
@@ -222,13 +241,14 @@ async function signup({ request, db, body }) {
 
   // Checked again here, since someone else may have joined while hashing.
   const id = db.transaction(() => {
-    const first = checkInvite();
+    const family = checkInvite();
     if (db.get(`SELECT 1 FROM members WHERE username = ?`, username)) fail(409, "That username is taken. Try another.");
-    if (first) setInviteCode(db, randomToken(12));
-    return db.get(
+    const { id } = db.get(
       `INSERT INTO members (username, name, password_hash, is_admin, paper) VALUES (?, ?, ?, ?, ?) RETURNING id`,
-      username, name, hash, first ? 1 : 0, paper,
-    ).id;
+      username, name, hash, family ? 0 : 1, paper,
+    );
+    join(db, family?.id ?? createFamily(db, familyName), id);
+    return id;
   });
   return { body: { me: ownProfile(getMemberRow(db, id)) }, cookie: startSession(request, db, id) };
 }
@@ -315,24 +335,91 @@ function updateProfile({ db, body, me }) {
   const s = body.sizes ?? {};
   db.run(
     `UPDATE members SET name = ?, birth_month = ?, birth_day = ?, birth_year = ?,
-    size_shirt = ?, size_pants = ?, size_shoe = ?, size_notes = ?, paper = ? WHERE id = ?`,
+    size_shirt = ?, size_pants = ?, size_shoe = ?, size_notes = ?, general = ?, paper = ? WHERE id = ?`,
     name, month, day, year,
     text(s.shirt, "Shirt size", 40), text(s.pants, "Pants size", 40), text(s.shoe, "Shoe size", 40),
-    text(s.notes, "Other sizes", 500), body.paper, me.id,
+    text(s.notes, "Other sizes", 500), text(body.general, "General", 1000), body.paper, me.id,
   );
   return { body: { me: ownProfile(getMemberRow(db, me.id)) } };
 }
 
-// ---------------------------------------------------------------- organizer
+// ---------------------------------------------------------------- families
 
-function getInvite({ db }) {
-  return { body: { code: getInviteCode(db) } };
+function lookupInvite({ db, body, me }) {
+  const family = familyByInvite(db, body.invite) ?? fail(404, "This invite link no longer works. Ask for a new one.");
+  const joined = !!me && !!db.get(`SELECT 1 FROM memberships WHERE family_id = ? AND member_id = ?`, family.id, me.id);
+  return { body: { name: family.name, joined } };
 }
 
-function renewInvite({ db }) {
-  const code = randomToken(12);
-  setInviteCode(db, code);
-  return { body: { code } };
+function joinFamily({ db, body, me }) {
+  const family = familyByInvite(db, body.invite) ?? fail(404, "This invite link no longer works. Ask for a new one.");
+  join(db, family.id, me.id);
+  return {};
+}
+
+// Remembers which family someone is looking at; null means everyone.
+function setView({ db, body, me }) {
+  const id = body.familyId ?? null;
+  if (id !== null && !db.get(`SELECT 1 FROM memberships WHERE family_id = ? AND member_id = ?`, Number(id), me.id))
+    fail(404, "You're not in that family any more.");
+  db.run(`UPDATE members SET view_family_id = ? WHERE id = ?`, id, me.id);
+  return {};
+}
+
+// ---------------------------------------------------------------- organizer
+
+function getOrganizer({ db }) {
+  const families = db.all(`SELECT id, name, invite FROM families ORDER BY id`);
+  const memberships = db.all(`SELECT family_id, member_id FROM memberships`);
+  const members = db.all(`SELECT id, name FROM members ORDER BY name COLLATE NOCASE`).map((m) => ({
+    ...m,
+    families: memberships.filter((s) => s.member_id === m.id).map((s) => s.family_id),
+  }));
+  return { body: { families, members } };
+}
+
+const readFamilyName = (body) => text(body.name, "Family name", 60, { required: true });
+const createFamily = (db, name) =>
+  db.get(`INSERT INTO families (name, invite) VALUES (?, ?) RETURNING id`, name, randomToken(12)).id;
+
+function addFamily({ db, body, me }) {
+  const name = readFamilyName(body);
+  const id = db.transaction(() => {
+    const id = createFamily(db, name);
+    join(db, id, me.id);
+    return id;
+  });
+  return { body: { id } };
+}
+
+function changeFamily(db, sql, ...values) {
+  if (!db.run(sql, ...values)) fail(404, "That family isn't here any more.");
+  return {};
+}
+function renameFamily({ db, body, id }) {
+  return changeFamily(db, `UPDATE families SET name = ? WHERE id = ?`, readFamilyName(body), id);
+}
+function deleteFamily({ db, id }) {
+  return changeFamily(db, `DELETE FROM families WHERE id = ?`, id);
+}
+function renewInvite({ db, id }) {
+  const invite = randomToken(12);
+  changeFamily(db, `UPDATE families SET invite = ? WHERE id = ?`, invite, id);
+  return { body: { invite } };
+}
+
+function addToFamily({ db, id, otherId }) {
+  if (!db.get(`SELECT 1 FROM families WHERE id = ?`, id)) fail(404, "That family isn't here any more.");
+  if (!getMemberRow(db, otherId)) fail(404, "That person isn't here any more.");
+  join(db, id, otherId);
+  return {};
+}
+function removeFromFamily({ db, id, otherId }) {
+  db.transaction(() => {
+    db.run(`DELETE FROM memberships WHERE family_id = ? AND member_id = ?`, id, otherId);
+    db.run(`UPDATE members SET view_family_id = NULL WHERE id = ? AND view_family_id = ?`, otherId, id);
+  });
+  return {};
 }
 
 function createReset({ db, id }) {
@@ -351,14 +438,27 @@ function removeMember({ db, me, id }) {
 // ---------------------------------------------------------------- wishlists
 
 function getFamily({ db, me }) {
+  // Only families the viewer is in, so nobody learns about anyone's other ones.
+  const families = db.all(
+    `SELECT f.id, f.name FROM families f JOIN memberships s ON s.family_id = f.id
+     WHERE s.member_id = ? ORDER BY f.id`,
+    me.id,
+  );
   const results = db.all(
     `SELECT m.*, COUNT(i.id) AS wishes, COUNT(i.id) - COUNT(i.reserved_by) AS available
      FROM members m
      LEFT JOIN items i ON i.owner_id = m.id AND i.deleted_at IS NULL AND i.received_at IS NULL
+     WHERE m.id = ?1 OR m.id IN (
+       SELECT member_id FROM memberships
+       WHERE family_id IN (SELECT family_id FROM memberships WHERE member_id = ?1)
+         AND (?2 IS NULL OR family_id = ?2))
      GROUP BY m.id ORDER BY m.name COLLATE NOCASE`,
+    me.id, me.view_family_id,
   );
   return {
     body: {
+      families,
+      view: me.view_family_id,
       members: results.map((m) => ({
         ...publicProfile(m),
         wishes: m.wishes,
@@ -371,12 +471,12 @@ function getFamily({ db, me }) {
 
 function getMember({ db, me, id }) {
   const member = getMemberRow(db, id);
-  if (!member) fail(404, "That person isn't here any more.");
+  if (!member || !canSee(db, me, id)) fail(404, "That person isn't in your family here.");
   const results = db.all(`SELECT * FROM items WHERE owner_id = ? AND deleted_at IS NULL ORDER BY id DESC`, id);
   const own = id === me.id;
   return {
     body: {
-      member: { ...publicProfile(member), sizes: sizes(member) },
+      member: { ...publicProfile(member), sizes: sizes(member), general: member.general },
       items: results.map((i) => ({
         id: i.id,
         name: i.name,
@@ -426,6 +526,9 @@ function removeItem({ db, me, id }) {
 // ---------------------------------------------------------------- reservations
 
 function reserveItem({ db, me, id }) {
+  const owner = db.get(`SELECT owner_id FROM items WHERE id = ?`, id)?.owner_id;
+  if (!owner || !canSee(db, me, owner)) fail(404, "That item was just taken off the list.");
+
   // One statement checks and claims the item, so only one person can win.
   const changed = db.run(
     `UPDATE items SET reserved_by = ?
@@ -435,7 +538,7 @@ function reserveItem({ db, me, id }) {
   if (changed) return {};
 
   const item = db.get(`SELECT * FROM items WHERE id = ?`, id);
-  if (!item || item.deleted_at) fail(404, "That item was just taken off the list.");
+  if (item.deleted_at) fail(404, "That item was just taken off the list.");
   if (item.owner_id === me.id) fail(400, "You can't reserve something from your own list.");
   if (item.reserved_by !== me.id) fail(409, "Someone else just reserved this one.");
   return {};
@@ -486,6 +589,7 @@ function getGifts({ db, me }) {
         received: i.received_at !== null,
         removed: i.deleted_at !== null,
         owner: {
+          visible: canSee(db, me, i.owner_id),
           id: i.owner_id, name: i.owner_name, paper: i.paper,
           birthMonth: i.birth_month, birthDay: i.birth_day,
         },

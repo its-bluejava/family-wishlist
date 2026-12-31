@@ -45,7 +45,7 @@ Cloudflare adds the DNS record and handles HTTPS.
 
 **4. Invite the family**
 
-Log in at the new public address and use Settings > Get invite link. Do it
+Log in at the new public address and use Settings > Families > Invite link. Do it
 there and not on the home network address, because the link uses whichever
 address you are on.
 
@@ -53,6 +53,14 @@ address you are on.
 
 Leave out `.env` and point yours at port 3000 on the server. A reverse proxy
 must pass on the original `Host` header and set `X-Forwarded-Proto`.
+
+### More than one family
+
+The organizer adds families in Settings, and each has its own invite link.
+People only see those they share a family with. Someone in several families
+gets a switch on the Family page to view one or everyone. To put a person in
+another family, tick it next to their name in Settings, or send them that
+family's invite link and they can join with the account they have.
 
 ## Look after it
 
@@ -67,6 +75,9 @@ To back up, stop the site for a moment and copy its data out:
     docker compose stop wishlist
     docker compose cp wishlist:/data ./backup
     docker compose start wishlist
+
+When an update changes the database, the site first saves a copy next to it,
+named `before-update-...db`.
 
 `docker compose down` keeps the data. `docker compose down -v` deletes it.
 

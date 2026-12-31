@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 // Each entry runs once, in order. To change the database later, add a new
 // entry at the end; never edit one that is already in use.
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
    CREATE TABLE members (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,6 +41,27 @@ const MIGRATIONS = [
    );
    CREATE INDEX items_owner ON items(owner_id);
    CREATE INDEX items_reserved ON items(reserved_by);`,
+
+  // Several families on one site. Everyone already here goes into one family,
+  // which keeps the existing invite link.
+  `CREATE TABLE families (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     name TEXT NOT NULL,
+     invite TEXT NOT NULL UNIQUE
+   );
+   CREATE TABLE memberships (
+     family_id INTEGER NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+     member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+     PRIMARY KEY (family_id, member_id)
+   ) WITHOUT ROWID;
+   CREATE INDEX memberships_member ON memberships(member_id);
+   ALTER TABLE members ADD COLUMN view_family_id INTEGER REFERENCES families(id) ON DELETE SET NULL;
+   INSERT INTO families (name, invite) SELECT 'Our family', value FROM settings WHERE key = 'invite';
+   INSERT INTO memberships (family_id, member_id) SELECT f.id, m.id FROM families f, members m;
+   DROP TABLE settings;`,
+
+  // Interests, for when someone needs gift ideas beyond the wishlist.
+  `ALTER TABLE members ADD COLUMN general TEXT NOT NULL DEFAULT '';`,
 ];
 
 export function openDatabase(dir = process.env.DATA_DIR ?? "data") {
@@ -67,8 +88,14 @@ export function openDatabase(dir = process.env.DATA_DIR ?? "data") {
     close: () => sqlite.close(),
   };
 
+  const { user_version: version } = db.get(`PRAGMA user_version`);
+  if (version > 0 && version < MIGRATIONS.length) {
+    // Keep a copy of the data as it was before an update changes it.
+    const copy = join(dir, `before-update-${version + 1}-${Date.now()}.db`);
+    db.run(`VACUUM INTO ?`, copy);
+    console.log(`Updating the database. A copy from before the update is at ${copy}`);
+  }
   db.transaction(() => {
-    const { user_version: version } = db.get(`PRAGMA user_version`);
     MIGRATIONS.slice(version).forEach((sql) => sqlite.exec(sql));
     sqlite.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
   });

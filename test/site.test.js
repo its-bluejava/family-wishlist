@@ -3,9 +3,11 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { MIGRATIONS, openDatabase } from "../src/db.js";
 import { nextBirthday } from "../public/dates.js";
 
 const PORT = 8799;
@@ -56,7 +58,7 @@ test("the first person becomes organizer, and others need the invite", async () 
   assert.equal((await anyone("POST", "signup", { username: "eve", name: "Eve", password: pw("e"), invite: "guess" })).status, 403);
   assert.equal((await anyone("POST", "signup", { username: "eve", name: "Eve", password: pw("e") })).status, 403);
 
-  const { code } = (await people.ana("GET", "invite")).body;
+  const [{ invite: code }] = (await people.ana("GET", "organizer")).body.families;
   for (const name of ["ben", "cat"]) {
     people[name] = client();
     const { me } = (await people[name]("POST", "signup", { username: name, name, password: pw("b"), invite: code })).body;
@@ -65,17 +67,17 @@ test("the first person becomes organizer, and others need the invite", async () 
   }
   assert.equal((await client()("POST", "signup", { username: "dan", name: "x", password: "short", invite: code })).status, 400);
   assert.equal((await client()("POST", "signup", { username: "BEN", name: "x", password: pw("b"), invite: code })).status, 409);
-  assert.equal((await people.ben("GET", "invite")).status, 403);
+  assert.equal((await people.ben("GET", "organizer")).status, 403);
   assert.equal((await people.ben("DELETE", `members/${people.cat.id}`)).status, 403);
 });
 
 test("profiles validate birthdays and keep sizes", async () => {
-  const profile = { name: "Ana", paper: "dots", birthMonth: "2", birthDay: "29", birthYear: "", sizes: { shirt: "M", shoe: "8" } };
+  const profile = { name: "Ana", paper: "dots", birthMonth: "2", birthDay: "29", birthYear: "", general: "Sci-fi\nBaking", sizes: { shirt: "M", shoe: "8" } };
   assert.equal((await people.ana("PUT", "me", { ...profile, birthYear: "2001" })).status, 400);
   assert.equal((await people.ana("PUT", "me", { ...profile, birthDay: "" })).status, 400);
   assert.equal((await people.ana("PUT", "me", profile)).status, 200);
   const { member } = (await people.ben("GET", `members/${people.ana.id}`)).body;
-  assert.deepEqual([member.birthMonth, member.birthDay, member.sizes.shirt, member.sizes.shoe], [2, 29, "M", "8"]);
+  assert.deepEqual([member.birthMonth, member.birthDay, member.sizes.shirt, member.sizes.shoe, member.general], [2, 29, "M", "8", "Sci-fi\nBaking"]);
 });
 
 test("links are optional, and unsafe ones are refused", async () => {
@@ -166,6 +168,66 @@ test("cookies are https-only behind the tunnel, and only site files are served",
   assert.match(r.headers.get("set-cookie"), /HttpOnly.*Secure/);
   assert.match(await (await fetch(`${BASE}/my-list`)).text(), /<!doctype html>/);
   for (const path of ["/..%2fsrc/api.js", "/src/api.js", "/data/wishlist.db"]) assert.equal((await fetch(BASE + path)).status, 404);
+});
+
+test("people only see those they share a family with", async () => {
+  const { id: other } = (await people.ana("POST", "families", { name: "Lees" })).body;
+  const { invite } = (await people.ana("GET", "organizer")).body.families.find((f) => f.id === other);
+  const lookup = async (who) => (await who("POST", "invite/lookup", { invite })).body;
+  assert.deepEqual(await lookup(client()), { name: "Lees", joined: false });
+  people.lee = client();
+  people.lee.id = (await people.lee("POST", "signup", { username: "lee", name: "Lee", password: pw("l"), invite })).body.me.id;
+
+  const names = async (who) => (await people[who]("GET", "family")).body.members.map((m) => m.name.toLowerCase());
+  assert.deepEqual(await names("lee"), ["ana", "lee"]);
+  assert.deepEqual(await names("ben"), ["ana", "ben", "cat"]);
+  assert.deepEqual(await names("ana"), ["ana", "ben", "cat", "lee"]);
+  assert.deepEqual((await people.lee("GET", "family")).body.families.map((f) => f.name), ["Lees"]);
+
+  // Not by guessing addresses either.
+  const { id } = (await people.lee("POST", "items", { name: "Lamp" })).body;
+  assert.equal((await people.ben("GET", `members/${people.lee.id}`)).status, 404);
+  assert.equal((await people.ben("POST", `items/${id}/reserve`)).status, 404);
+  assert.equal((await people.ben("POST", "families", { name: "x" })).status, 403);
+
+  // The switch narrows the view, is remembered, and only offers your own families.
+  assert.equal((await people.ana("PUT", "me/view", { familyId: other })).status, 200);
+  assert.deepEqual(await names("ana"), ["ana", "lee"]);
+  assert.equal((await people.ben("PUT", "me/view", { familyId: other })).status, 404);
+
+  // Someone with an account can join a second family, and be taken out again.
+  assert.equal((await people.ben("POST", "invite/join", { invite })).status, 200);
+  assert.deepEqual(await names("ben"), ["ana", "ben", "cat", "lee"]);
+  await people.ben("PUT", "me/view", { familyId: other });
+  assert.equal((await people.ben("POST", `items/${id}/reserve`)).status, 200);
+  assert.equal((await people.ana("DELETE", `families/${other}/members/${people.ben.id}`)).status, 200);
+  assert.deepEqual(await names("ben"), ["ana", "ben", "cat"]);
+  const gift = (await people.ben("GET", "gifts")).body.gifts.find((g) => g.id === id);
+  assert.equal(gift.owner.visible, false); // Still theirs to give.
+
+  assert.equal((await people.ana("DELETE", `families/${other}`)).status, 200);
+  assert.deepEqual(await names("ana"), ["ana", "ben", "cat"]);
+  assert.deepEqual(await names("lee"), ["lee"]);
+});
+
+test("updating a site from before families keeps everyone together", () => {
+  const old = mkdtempSync(join(tmpdir(), "wishlist-old-"));
+  const before = new DatabaseSync(join(old, "wishlist.db"));
+  before.exec(MIGRATIONS[0]);
+  before.exec(`PRAGMA user_version = 1;
+    INSERT INTO settings VALUES ('invite', 'oldcode');
+    INSERT INTO members (username, name, password_hash, is_admin) VALUES ('a', 'A', 'x:y', 1), ('b', 'B', 'x:y', 0);
+    INSERT INTO items (owner_id, name, reserved_by) VALUES (2, 'Kite', 1);`);
+  before.close();
+
+  const db = openDatabase(old);
+  assert.deepEqual({ ...db.get(`SELECT name, invite FROM families`) }, { name: "Our family", invite: "oldcode" });
+  assert.equal(db.get(`SELECT COUNT(*) AS n FROM memberships`).n, 2);
+  assert.equal(db.get(`SELECT reserved_by FROM items`).reserved_by, 1);
+  db.close();
+  openDatabase(old).close(); // Opening again changes nothing.
+  assert.equal(readdirSync(old).filter((f) => f.startsWith("before-update-2-")).length, 1);
+  rmSync(old, { recursive: true });
 });
 
 test("removing someone frees what they had reserved", async () => {

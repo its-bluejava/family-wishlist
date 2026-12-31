@@ -66,7 +66,7 @@ function form({ submit, onsubmit, cancel }, ...children) {
         }
       },
     },
-    ...children,
+    ...children.filter(Boolean),
     error,
     h("div", { class: "actions" }, button, cancel && h("button", { type: "button", onclick: cancel }, "Cancel")),
   );
@@ -124,6 +124,7 @@ const ROUTES = [
   [/^\/gifts$/, giftsPage],
   [/^\/settings$/, settingsPage],
   [/^\/family\/(\d+)$/, memberPage],
+  [/^\/join$/, acceptInvitePage],
 ];
 
 function go(path) {
@@ -160,9 +161,8 @@ async function render({ keepPlace = false } = {}) {
   try {
     const path = location.pathname;
     if (path === "/reset") [title, page] = await resetPage();
-    else if (!me) [title, page] = path === "/join" || needsSetup ? joinPage() : loginPage();
+    else if (!me) [title, page] = path === "/join" || needsSetup ? await joinPage() : loginPage();
     else {
-      if (path === "/join") history.replaceState(null, "", "/");
       const route = ROUTES.map(([pattern, build]) => [location.pathname.match(pattern), build]).find(([m]) => m);
       [title, page] = route
         ? await route[1](...route[0].slice(1))
@@ -235,17 +235,45 @@ function loginPage() {
   ]];
 }
 
-function joinPage() {
+// For someone who already has an account and opens another family's invite.
+async function acceptInvitePage() {
   const invite = location.hash.slice(1);
+  const { name, joined } = await api("POST", "invite/lookup", { invite });
+  if (joined) {
+    history.replaceState(null, "", "/");
+    return familyPage();
+  }
+  return ["Join a family", [
+    h("section", { class: "gate" },
+      paperBand("confetti", tag("h1", `Join ${name}?`)),
+      h("p", {}, `You're logged in as ${me.name}. People in ${name} will see your profile and wishlist, and you'll see theirs.`),
+      form({
+        submit: `Join ${name}`,
+        cancel: () => go("/"),
+        onsubmit: async () => {
+          await api("POST", "invite/join", { invite });
+          await go("/");
+          toast(`You're now in ${name}.`);
+        },
+      }),
+    ),
+  ]];
+}
+
+let hasAccount = false; // Chose "Log in" on the invite page.
+async function joinPage() {
+  const invite = location.hash.slice(1);
+  if (hasAccount && !needsSetup) return loginPage();
   if (!needsSetup && !invite) {
     return ["Join", [
       h("h1", {}, "You need an invite link"),
       h("p", {}, "Ask your family organizer to send you theirs, or ", h("a", { href: "/" }, "log in"), " if you already have an account."),
     ]];
   }
+  const family = needsSetup ? null : await api("POST", "invite/lookup", { invite });
   return ["Create your account", [
     h("section", { class: "gate" },
-      paperBand("confetti", tag("h1", needsSetup ? "Set up your family" : "Join the family")),
+      paperBand("confetti", tag("h1", needsSetup ? "Set up your family" : `Join ${family.name}`)),
       needsSetup && h("p", {}, "This first account is the organizer: you'll invite everyone else and can reset forgotten passwords."),
       form(
         {
@@ -256,6 +284,7 @@ function joinPage() {
               name: values.name,
               username: values.username,
               invite,
+              familyName: values.familyName,
               password,
             }));
             needsSetup = false;
@@ -263,11 +292,13 @@ function joinPage() {
             toast("You're in. Add your birthday and sizes next.");
           },
         },
+        needsSetup && field("Family name", h("input", { name: "familyName", required: true, maxlength: 60, autocomplete: "off" }), "Like The Garcias. You can add more families later."),
         field("Your name", h("input", { name: "name", required: true, maxlength: 60, autocomplete: "name" }), "What the family calls you, like Grandma or Sam."),
         field("Username", usernameInput({ pattern: "[A-Za-z0-9._\\-]{2,30}" }), "You'll log in with this. Letters, numbers, dots and dashes, no spaces."),
         ...newPasswordFields(),
       ),
-      !needsSetup && h("p", { class: "hint" }, "Already have an account? ", h("a", { href: "/" }, "Log in")),
+      !needsSetup && h("p", { class: "hint" }, "Already have an account? ",
+        h("button", { type: "button", class: "link", onclick: () => { hasAccount = true; render(); } }, "Log in to join")),
     ),
   ]];
 }
@@ -298,13 +329,18 @@ async function resetPage() {
 // ---------------------------------------------------------------- family
 
 async function familyPage() {
-  const { members } = await api("GET", "family");
+  const { families, view, members } = await api("GET", "family");
+  const show = (familyId) => () => attempt(async () => { await api("PUT", "me/view", { familyId }); await refresh(); });
   const daysAway = (m) => nextBirthday(m)?.days ?? Infinity;
   members.sort((a, b) => daysAway(a) - daysAway(b) || a.name.localeCompare(b.name));
 
   return ["Family", [
     h("h1", {}, "Family"),
     h("p", { class: "lead" }, "Next birthday first."),
+    families.length > 1 &&
+      h("div", { class: "switch", role: "group", "aria-label": "Show" },
+        [{ id: null, name: "Everyone" }, ...families].map((f) =>
+          h("button", { type: "button", "aria-pressed": String(f.id === view), onclick: show(f.id) }, f.name))),
     h("ul", { class: "gifts" }, members.map((m) => {
       const own = m.id === me.id;
       return h("li", {},
@@ -323,6 +359,7 @@ async function familyPage() {
         ),
       );
     })),
+    !families.length && !me.isAdmin && h("p", {}, "You're not in a family yet. Ask your family organizer for an invite link."),
     members.length === 1 && me.isAdmin &&
       h("p", {}, "It's just you so far. ", h("a", { href: "/settings" }, "Get the invite link"), " to bring in the rest of the family."),
   ]];
@@ -359,6 +396,7 @@ async function memberPage(id) {
   return [member.name, [
     paperBand(member.paper, tag("h1", member.name, birthdayLine(member))),
     h("section", {}, h("h2", {}, "Sizes"), sizeList(member.sizes)),
+    member.general && h("section", {}, h("h2", {}, "General"), h("p", { class: "general" }, member.general)),
     h("section", {},
       h("h2", {}, "Wishlist"),
       wishes.length
@@ -475,7 +513,7 @@ async function giftsPage() {
     !pending.length && h("div", { class: "empty" }, h("p", {}, "You haven't reserved anything. ", h("a", { href: "/" }, "Pick someone"), " and look through their list.")),
     ...people.map((person) =>
       h("section", {},
-        h("h2", { class: "person" }, h("span", { class: `swatch paper-${person.paper}` }), h("a", { href: `/family/${person.id}` }, person.name),
+        h("h2", { class: "person" }, h("span", { class: `swatch paper-${person.paper}` }), person.visible ? h("a", { href: `/family/${person.id}` }, person.name) : person.name,
           person.birthMonth && h("small", {}, `${birthdayDate(person)} · ${birthdayCountdown(person).toLowerCase()}`)),
         h("ul", { class: "items" }, pending.filter((g) => g.owner.id === person.id).map((gift) =>
           h("li", { class: "item" },
@@ -525,7 +563,7 @@ async function settingsPage() {
       submit: "Save",
       onsubmit: async (v) => {
         ({ me } = await api("PUT", "me", {
-          name: v.name, birthMonth: v.birthMonth, birthDay: v.birthDay, birthYear: v.birthYear, paper: v.paper,
+          name: v.name, birthMonth: v.birthMonth, birthDay: v.birthDay, birthYear: v.birthYear, paper: v.paper, general: v.general,
           sizes: { shirt: v.shirt, pants: v.pants, shoe: v.shoe, notes: v.notes },
         }));
         toast("Saved.");
@@ -543,6 +581,7 @@ async function settingsPage() {
         field("Pants", sizeInput("pants", s.pants)),
         field("Shoe", sizeInput("shoe", s.shoe))),
       field("Other sizes", h("textarea", { name: "notes", rows: 2, maxlength: 500, value: s.notes }), "Ring, hat, dress, or a note like “size up in sweaters”.")),
+    field("General", h("textarea", { name: "general", rows: 4, maxlength: 1000, value: me.general }), "Things you're into, for anyone who needs gift ideas: hobbies, genres, movie series, favorite brands."),
     h("fieldset", {}, h("legend", {}, "Your wrapping paper"),
       h("div", { class: "papers" }, PAPERS.map((p) =>
         h("label", { class: "paper-choice" }, h("input", { type: "radio", name: "paper", value: p, checked: p === me.paper }), h("span", { class: `swatch paper-${p}` }), p)))),
@@ -576,35 +615,84 @@ async function settingsPage() {
   ]];
 }
 
-async function organizerSection() {
-  const { members } = await api("GET", "family");
-  const others = members.filter((m) => m.id !== me.id);
-  const showInvite = (code) =>
-    linkDialog("Invite link", "Send this to your family. Anyone who has it can create an account.", `${location.origin}/join#${code}`);
+function familyNameDialog(family) {
+  openDialog(family ? `Rename ${family.name}` : "Add a family", (close) =>
+    form(
+      {
+        submit: family ? "Save" : "Add family",
+        cancel: close,
+        onsubmit: async ({ name }) => {
+          if (family) await api("PUT", `families/${family.id}`, { name });
+          else await api("POST", "families", { name });
+          await refresh();
+          toast(family ? "Renamed." : `${name} added, with you in it.`);
+        },
+      },
+      field("Family name", h("input", { name: "name", required: true, maxlength: 60, autocomplete: "off", value: family?.name })),
+    ),
+  );
+}
 
-  return h("section", {}, h("h2", {}, "Family organizer"),
-    h("div", { class: "actions" },
-      h("button", { class: "primary", onclick: () => attempt(async () => showInvite((await api("GET", "invite")).code)) }, "Get invite link"),
-      h("button", { onclick: () => confirmDialog({
-        title: "Replace the invite link?",
+async function organizerSection() {
+  const { families, members } = await api("GET", "organizer");
+  const showInvite = (family, code) =>
+    linkDialog(`Invite to ${family.name}`, `Send this to people in ${family.name}. Anyone who has it can join.`, `${location.origin}/join#${code}`);
+  const button = (label, name, onclick, props) => h("button", { type: "button", "aria-label": `${label}: ${name}`, onclick, ...props }, label);
+
+  const familyRow = (f) =>
+    h("li", {}, h("span", {}, f.name),
+      button("Invite link", f.name, () => showInvite(f, f.invite), { class: "primary" }),
+      button("Replace link", f.name, () => confirmDialog({
+        title: `Replace the invite link for ${f.name}?`,
         body: "The old link stops working. People who already joined aren't affected.",
         confirm: "Replace link",
-        run: async () => showInvite((await api("POST", "invite")).code),
-      }) }, "Replace link")),
-    others.length > 0 && h("ul", { class: "people" }, others.map((m) =>
-      h("li", {}, h("span", {}, m.name),
-        h("button", { "aria-label": `Reset password for ${m.name}`, onclick: () => attempt(async () => {
+        run: async () => {
+          const { invite } = await api("POST", `families/${f.id}/invite`);
+          await refresh();
+          showInvite(f, invite);
+        },
+      })),
+      button("Rename", f.name, () => familyNameDialog(f)),
+      button("Delete", f.name, () => confirmDialog({
+        title: `Delete ${f.name}?`,
+        body: "Accounts and wishlists stay, but people who only shared this family stop seeing each other.",
+        confirm: "Delete family",
+        danger: true,
+        run: async () => { await api("DELETE", `families/${f.id}`); await refresh(); toast(`${f.name} was deleted.`); },
+      })));
+
+  const familyBox = (m, f) =>
+    h("label", { class: "check" },
+      h("input", { type: "checkbox", checked: m.families.includes(f.id), onchange: (event) => attempt(async () => {
+        const joining = event.target.checked;
+        await api(joining ? "PUT" : "DELETE", `families/${f.id}/members/${m.id}`);
+        toast(joining ? `${m.name} is now in ${f.name}.` : `${m.name} is no longer in ${f.name}.`);
+      }) }),
+      f.name);
+
+  const personRow = (m) =>
+    h("li", { role: "group", "aria-label": m.name }, h("span", {}, m.id === me.id ? `${m.name} (you)` : m.name),
+      families.map((f) => familyBox(m, f)),
+      m.id !== me.id && [
+        button("Reset password", m.name, () => attempt(async () => {
           const { token } = await api("POST", `members/${m.id}/reset`);
           linkDialog(`Reset link for ${m.name}`, `Send this only to ${m.name}. It works once, within 3 days.`, `${location.origin}/reset#${token}`);
-        }) }, "Reset password"),
-        h("button", { "aria-label": `Remove ${m.name}`, onclick: () => confirmDialog({
+        })),
+        button("Remove", m.name, () => confirmDialog({
           title: `Remove ${m.name}?`,
           body: `This deletes ${m.name}'s account and wishlist for good. Gifts others reserved for them disappear, and anything they had reserved opens up again.`,
           confirm: "Remove",
           danger: true,
           run: async () => { await api("DELETE", `members/${m.id}`); await refresh(); toast(`${m.name} was removed.`); },
-        }) }, "Remove")))),
-  );
+        })),
+      ]);
+
+  return h("section", {}, h("h2", {}, "Families"),
+    h("p", { class: "quiet" }, "People only see those they share a family with."),
+    families.length > 0 && h("ul", { class: "people" }, families.map(familyRow)),
+    h("div", { class: "actions" }, h("button", { type: "button", onclick: () => familyNameDialog() }, "Add a family")),
+    h("h3", {}, "People"),
+    h("ul", { class: "people" }, members.map(personRow)));
 }
 
 start();
