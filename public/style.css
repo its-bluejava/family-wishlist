@@ -106,12 +106,13 @@ dd { font-weight: 600; }
 .item-main { display: flex; gap: 1rem; align-items: center; min-width: 0; }
 .photo { flex: none; width: 5rem; height: 5rem; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
 .photo-field { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+.quantity { font-weight: 600; font-size: .9rem; }
 .item-text { display: grid; gap: .2rem; min-width: 0; }
 .description { white-space: pre-line; color: var(--quiet); }
 .item.taken h3 { color: var(--quiet); font-weight: 500; }
 .outside { justify-self: start; padding-block: .15rem; }
 .notice { color: var(--danger); font-size: .9rem; }
-.item-actions { display: flex; flex: none; gap: .5rem; align-items: center; }
+.item-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 60%; gap: .5rem; align-items: center; }
 .status { padding: .3rem .7rem; border-radius: 6px; background: var(--ground); color: var(--quiet); font-weight: 600; font-size: .9rem; white-space: nowrap; }
 .status.mine { background: var(--mine-ground); color: var(--mine); }
 .person { display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: center; }
@@ -178,6 +179,6 @@ dialog::backdrop { background: rgb(18 22 43 / .55); }
   nav a { padding-inline: .5rem; font-size: .95rem; }
   nav { order: 1; margin-left: -.6rem; }
   .item { flex-direction: column; align-items: stretch; }
-  .item-actions { flex-wrap: wrap; }
+  .item-actions { justify-content: flex-start; max-width: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

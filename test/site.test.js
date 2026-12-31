@@ -35,7 +35,7 @@ after(async () => {
 const pw = (c) => c.repeat(10);
 function client() {
   let cookie = "";
-  return async (method, path, body, headers = {}) => {
+  const call = async (method, path, body, headers = {}) => {
     const r = await fetch(`${BASE}/api/${path}`, {
       method,
       headers: { cookie, ...(body || method === "POST" ? { "Content-Type": "application/json" } : {}), ...headers },
@@ -45,6 +45,8 @@ function client() {
     if (set) cookie = set.split(";")[0];
     return { status: r.status, body: await r.json() };
   };
+  call.cookie = () => cookie;
+  return call;
 }
 const people = {};
 const listOf = async (viewer, person) => (await people[viewer]("GET", `members/${people[person].id}`)).body.items;
@@ -114,18 +116,18 @@ test("reservations are private to the reserver and hidden from the owner", async
   assert.equal(seenByCat.status, "taken");
   assert.ok(!JSON.stringify(seenByCat).includes("ben"));
   assert.equal((await people.cat("POST", `items/${kite.id}/release`)).status, 404);
-  assert.equal((await people.cat("POST", `items/${kite.id}/delivered`)).status, 404);
+  assert.equal((await people.cat("POST", `gifts/${(await people.ben("GET", "gifts")).body.gifts[0].id}/delivered`)).status, 404);
   assert.equal((await people.cat("GET", "gifts")).body.gifts.length, 0);
   assert.equal((await people.ben("GET", "gifts")).body.gifts[0].name, "Kite");
 });
 
 test("a gift goes from reserved to delivered to given, and its owner only notices at the end", async () => {
   const gift = (await people.ben("GET", "gifts")).body.gifts[0];
-  const post = async (who, action, body) => (await people[who]("POST", `items/${gift.id}/${action}`, body)).status;
+  const post = async (who, action, body) => (await people[who]("POST", `gifts/${gift.id}/${action}`, body)).status;
   const mine = async () => (await people.ben("GET", "gifts")).body.gifts.find((g) => g.id === gift.id);
   const views = async () => [(await people.ana("GET", "family")).body, await listOf("ana", "ana"), await listOf("cat", "ana")];
   const before = await views();
-  const bought = async () => (await people.ana("GET", `items/${gift.id}/bought`)).body.bought;
+  const bought = async () => (await people.ana("GET", `items/${gift.itemId}/bought`)).body.bought;
 
   assert.equal(await bought(), false); // Only reserved: stays secret even when removing.
   assert.equal(await post("ben", "given"), 404);
@@ -134,17 +136,17 @@ test("a gift goes from reserved to delivered to given, and its owner only notice
   assert.equal((await mine()).occasion, "Christmas");
   assert.deepEqual(await views(), before);
   assert.equal(await bought(), true);
-  assert.equal((await people.cat("GET", `items/${gift.id}/bought`)).status, 404);
+  assert.equal((await people.cat("GET", `items/${gift.itemId}/bought`)).status, 404);
   assert.equal(await post("ben", "release"), 404);
   assert.equal(await post("cat", "given"), 404);
 
-  assert.equal((await people.ben("PUT", `items/${gift.id}/occasion`, { occasion: "Birthday" })).status, 200);
-  assert.equal((await people.cat("PUT", `items/${gift.id}/occasion`, { occasion: "Christmas" })).status, 404);
+  assert.equal((await people.ben("PUT", `gifts/${gift.id}/occasion`, { occasion: "Birthday" })).status, 200);
+  assert.equal((await people.cat("PUT", `gifts/${gift.id}/occasion`, { occasion: "Christmas" })).status, 404);
   assert.equal((await mine()).occasion, "Birthday");
 
   assert.equal(await post("ben", "given"), 200);
-  assert.equal((await listOf("ana", "ana")).find((i) => i.id === gift.id).given, true);
-  assert.equal(await post("cat", "reserve"), 409);
+  assert.equal((await listOf("ana", "ana")).find((i) => i.id === gift.itemId).given, 1);
+  assert.equal((await people.cat("POST", `items/${gift.itemId}/reserve`)).status, 409);
   assert.equal(await post("ben", "not-given"), 200);
   assert.equal(await post("ben", "not-delivered"), 200);
   assert.deepEqual(await views(), before);
@@ -191,21 +193,22 @@ test("a gift that's not from the list is hidden from everyone else until it's gi
   const mine = (await people.ben("GET", "gifts")).body.gifts.find((g) => g.id === id);
   assert.deepEqual([mine.surprise, mine.delivered, mine.occasion], [true, true, "Birthday"]);
 
+  const itemId = mine.itemId;
   // Trying the item's number gives nothing away either.
   const { ownerId, ...item } = gift;
-  assert.equal((await people.ana("PUT", `items/${id}`, item)).status, 404);
-  assert.equal((await people.ana("DELETE", `items/${id}`)).status, 404);
-  assert.equal((await people.ana("GET", `items/${id}/bought`)).status, 404);
-  assert.equal((await people.ana("POST", `items/${id}/reserve`)).status, 404);
-  assert.equal((await people.cat("POST", `items/${id}/reserve`)).status, 404);
+  assert.equal((await people.ana("PUT", `items/${itemId}`, item)).status, 404);
+  assert.equal((await people.ana("DELETE", `items/${itemId}`)).status, 404);
+  assert.equal((await people.ana("GET", `items/${itemId}/bought`)).status, 404);
+  assert.equal((await people.ana("POST", `items/${itemId}/reserve`)).status, 404);
+  assert.equal((await people.cat("POST", `items/${itemId}/reserve`)).status, 404);
   assert.equal((await people.cat("PUT", `gifts/${id}`, gift)).status, 404);
   assert.equal((await people.cat("DELETE", `gifts/${id}`)).status, 404);
-  assert.equal((await people.ben("POST", `items/${id}/not-delivered`)).status, 404);
+  assert.equal((await people.ben("POST", `gifts/${id}/not-delivered`)).status, 404);
 
   assert.equal((await people.ben("PUT", `gifts/${id}`, { ...gift, name: "Binoculars" })).status, 200);
-  assert.equal((await people.ben("POST", `items/${id}/given`)).status, 200);
-  assert.equal((await listOf("ana", "ana")).find((i) => i.name === "Binoculars").given, true);
-  await people.ben("POST", `items/${id}/not-given`);
+  assert.equal((await people.ben("POST", `gifts/${id}/given`)).status, 200);
+  assert.equal((await listOf("ana", "ana")).find((i) => i.name === "Binoculars").given, 1);
+  await people.ben("POST", `gifts/${id}/not-given`);
   assert.equal((await people.ben("DELETE", `gifts/${id}`)).status, 200);
   assert.deepEqual(await views(), before);
 });
@@ -234,8 +237,9 @@ test("photos can be added, kept, replaced and removed, by those allowed to", asy
 
   // A surprise's photo is as secret as the surprise.
   const gift = (await people.ben("POST", "gifts", { ownerId: people.ana.id, name: "Shh", photo })).body.id;
-  assert.equal(await photoStatus("ben", gift), 200);
-  for (const who of ["ana", "cat"]) assert.equal(await photoStatus(who, gift), 404);
+  const { itemId } = (await people.ben("GET", "gifts")).body.gifts.find((g) => g.id === gift);
+  assert.equal(await photoStatus("ben", itemId), 200);
+  for (const who of ["ana", "cat"]) assert.equal(await photoStatus(who, itemId), 404);
   await people.ben("DELETE", `gifts/${gift}`);
 });
 
@@ -287,13 +291,119 @@ test("photos are found on pages, through redirects, and only when they're real",
   shop.close();
 });
 
+test("several people can reserve parts of an item, up to its quantity", async () => {
+  assert.equal((await people.ana("POST", "items", { name: "x", quantity: 0 })).status, 400);
+  assert.equal((await people.ana("POST", "items", { name: "x", quantity: "1.5" })).status, 400);
+  const { id } = (await people.ana("POST", "items", { name: "Mugs", quantity: "4" })).body;
+  const seenBy = async (who) => (await listOf(who, "ana")).find((i) => i.id === id);
+  const reserve = async (who, count) => (await people[who]("POST", `items/${id}/reserve`, { count })).status;
+  const available = async () => (await people.cat("GET", "family")).body.members.find((m) => m.id === people.ana.id).available;
+  const giftOf = async (who) => (await people[who]("GET", "gifts")).body.gifts.find((g) => g.itemId === id);
+  const ownBefore = await seenBy("ana");
+  const openBefore = await available();
+
+  assert.equal(await reserve("ben", 5), 409);
+  assert.equal(await reserve("ben", -1), 400);
+  assert.equal(await reserve("ben", 3), 200);
+  assert.deepEqual(await seenBy("ana"), ownBefore);
+  assert.equal(ownBefore.wanted, 4);
+  const cat = await seenBy("cat");
+  assert.deepEqual([cat.left, cat.mine, cat.status], [1, 0, "open"]);
+  assert.equal(await available(), openBefore);
+
+  // Both go for the last one at the same time.
+  assert.deepEqual((await Promise.all([reserve("cat", 1), reserve("ben", 1)])).sort(), [200, 409]);
+  assert.equal(await available(), openBefore - 1);
+  assert.equal(await reserve("cat", 1), 409);
+  await people.cat("POST", `items/${id}/release`);
+  await people.ben("POST", `items/${id}/release`);
+  assert.equal((await seenBy("cat")).left, 4);
+
+  // Each part moves along by itself, and what's given comes off the number wanted.
+  await reserve("ben", 3);
+  await reserve("cat", 1);
+  const ben = await giftOf("ben");
+  assert.equal(ben.count, 3);
+  await people.ben("POST", `gifts/${ben.id}/delivered`, { occasion: "Christmas" });
+  assert.equal((await giftOf("cat")).delivered, false);
+  await people.ben("POST", `gifts/${ben.id}/given`);
+  assert.deepEqual([(await seenBy("ana")).wanted, (await seenBy("ana")).given], [1, 3]);
+  assert.equal((await seenBy("cat")).left, 0);
+
+  // Asking for more or fewer never tells the owner what's reserved.
+  const edit = (quantity) => people.ana("PUT", `items/${id}`, { name: "Mugs", quantity });
+  assert.equal((await edit(5)).status, 200);
+  assert.equal((await seenBy("cat")).left, 4);
+  await people.cat("POST", `items/${id}/reserve`, { count: 2 });
+  assert.equal((await edit(1)).status, 200);
+  assert.deepEqual((await giftOf("cat")).tooMany, { wanted: 1, reserved: 3 });
+  assert.equal((await seenBy("ben")).left, 0);
+
+  // Removing the rest keeps what was given on record.
+  assert.equal((await people.ana("DELETE", `items/${id}`)).status, 200);
+  assert.deepEqual([(await seenBy("ana")).wanted, (await seenBy("ana")).given], [0, 3]);
+  assert.equal((await giftOf("cat")).removed, true);
+  assert.equal(await reserve("ben", 1), 409);
+  await people.cat("POST", `items/${id}/release`);
+});
+
+test("open pages hear about changes, but owners never hear about reservations", async () => {
+  assert.equal((await client()("GET", "live")).status, 401);
+  // Collects what one person's open page is told.
+  const open = async (who) => {
+    const { cookie } = people[who];
+    const stop = new AbortController();
+    const r = await fetch(`${BASE}/api/live`, { headers: { cookie: cookie() }, signal: stop.signal });
+    assert.match(r.headers.get("content-type"), /event-stream/);
+    const heard = { text: "", ended: false, stop };
+    (async () => {
+      for await (const chunk of r.body) heard.text += Buffer.from(chunk).toString();
+      heard.ended = true;
+    })().catch(() => {});
+    return heard;
+  };
+  const visitor = client();
+  await visitor("POST", "login", { username: "cat", password: pw("b") });
+  people.visitor = visitor;
+  const [ana, cat, leaving] = [await open("ana"), await open("cat"), await open("visitor")];
+  delete people.visitor;
+  const settle = () => new Promise((r) => setTimeout(r, 60));
+  const heard = async (page) => { await settle(); const n = page.text.split(`data: ${people.ana.id}\n`).length - 1; page.text = ""; return n; };
+
+  const { id } = (await people.ana("POST", "items", { name: "Lamp" })).body;
+  assert.deepEqual([await heard(ana), await heard(cat)], [1, 1]);
+  await people.ben("POST", `items/${id}/reserve`);
+  assert.deepEqual([await heard(ana), await heard(cat)], [0, 1]);
+  await people.ben("POST", `items/${id}/release`);
+  assert.deepEqual([await heard(ana), await heard(cat)], [0, 1]);
+  await people.ben("POST", `items/${id}/reserve`);
+  const gift = (await people.ben("GET", "gifts")).body.gifts.find((g) => g.itemId === id);
+  await heard(cat);
+  await people.ben("POST", `gifts/${gift.id}/delivered`);
+  assert.deepEqual([await heard(ana), await heard(cat)], [0, 0]);
+  await people.ben("POST", `gifts/${gift.id}/not-delivered`);
+  await people.ben("POST", `gifts/${gift.id}/release`);
+  assert.deepEqual([await heard(ana), await heard(cat)], [0, 1]);
+  const surprise = (await people.ben("POST", "gifts", { ownerId: people.ana.id, name: "Secret" })).body.id;
+  await people.ben("DELETE", `gifts/${surprise}`);
+  assert.deepEqual([await heard(ana), await heard(cat)], [0, 0]);
+
+  // Logging out ends that page's updates.
+  await visitor("POST", "logout");
+  await people.ana("DELETE", `items/${id}`);
+  await settle();
+  assert.equal(leaving.ended, true);
+  ana.stop.abort();
+  cat.stop.abort();
+});
+
 test("only owners change their items, and the giver keeps a removed one", async () => {
-  const gift = (await people.ben("GET", "gifts")).body.gifts[0];
-  assert.equal((await people.cat("PUT", `items/${gift.id}`, { name: "Mine" })).status, 404);
-  assert.equal((await people.cat("DELETE", `items/${gift.id}`)).status, 404);
-  assert.equal((await people.ana("DELETE", `items/${gift.id}`)).status, 200);
-  assert.equal((await people.ben("GET", "gifts")).body.gifts[0].removed, true);
-  assert.ok(!(await listOf("cat", "ana")).some((i) => i.id === gift.id));
+  const gift = (await people.ben("GET", "gifts")).body.gifts.find((g) => !g.givenAt && !g.surprise);
+  assert.equal((await people.cat("PUT", `items/${gift.itemId}`, { name: "Mine" })).status, 404);
+  assert.equal((await people.cat("DELETE", `items/${gift.itemId}`)).status, 404);
+  assert.equal((await people.ana("DELETE", `items/${gift.itemId}`)).status, 200);
+  assert.equal((await people.ben("GET", "gifts")).body.gifts.find((g) => g.id === gift.id).removed, true);
+  assert.ok(!(await listOf("cat", "ana")).some((i) => i.id === gift.itemId));
 });
 
 test("reset links work once and log out old devices", async () => {
@@ -357,7 +467,7 @@ test("people only see those they share a family with", async () => {
   assert.equal((await people.ben("POST", `items/${id}/reserve`)).status, 200);
   assert.equal((await people.ana("DELETE", `families/${other}/members/${people.ben.id}`)).status, 200);
   assert.deepEqual(await names("ben"), ["ana", "ben", "cat"]);
-  const gift = (await people.ben("GET", "gifts")).body.gifts.find((g) => g.id === id);
+  const gift = (await people.ben("GET", "gifts")).body.gifts.find((g) => g.itemId === id);
   assert.equal(gift.owner.visible, false); // Still theirs to give.
 
   assert.equal((await people.ana("DELETE", `families/${other}`)).status, 200);
@@ -377,15 +487,21 @@ test("updating a site from before families keeps everyone together", () => {
   MIGRATIONS.slice(1, 7).forEach((sql) => before.exec(sql));
   before.exec(`PRAGMA user_version = 7;
     UPDATE items SET occasion = 'Grandparents Day';
+    INSERT INTO items (owner_id, name, delivered_at, given_at, occasion) VALUES (2, 'Given by someone who left', 6, 7, 'Christmas');
+    INSERT INTO items (owner_id, name) VALUES (2, 'Open');
     INSERT INTO labels VALUES (1, 2, 'grandparent'), (1, 2, 'mom');`);
   before.close();
 
   const db = openDatabase(old);
   assert.deepEqual({ ...db.get(`SELECT name, invite FROM families`) }, { name: "Our family", invite: "oldcode" });
   assert.equal(db.get(`SELECT COUNT(*) AS n FROM memberships`).n, 2);
-  assert.equal(db.get(`SELECT occasion FROM items`).occasion, "Other");
+  assert.equal(db.get(`SELECT occasion FROM reservations`).occasion, "Other");
   assert.deepEqual(db.all(`SELECT label FROM labels`).map((l) => l.label), ["mom"]);
-  assert.deepEqual({ ...db.get(`SELECT reserved_by, delivered_at, given_at FROM items`) }, { reserved_by: 1, delivered_at: 5, given_at: null });
+  assert.deepEqual(db.all(`SELECT * FROM reservations`).map((x) => ({ ...x })), [
+    { id: 1, item_id: 1, member_id: 1, count: 1, occasion: "Other", delivered_at: 5, given_at: null },
+    { id: 2, item_id: 2, member_id: null, count: 1, occasion: "Christmas", delivered_at: 6, given_at: 7 },
+  ]);
+  assert.deepEqual(db.all(`SELECT quantity FROM items`).map((x) => x.quantity), [1, 1, 1]);
   db.close();
   openDatabase(old).close(); // Opening again changes nothing.
   assert.equal(readdirSync(old).filter((f) => f.startsWith("before-update-8-")).length, 1);
@@ -408,7 +524,8 @@ test("scripts and styles get a new address with each version", async () => {
 test("removing someone frees what they had reserved", async () => {
   const hug = (await listOf("cat", "ana")).find((i) => i.name === "Hug");
   await people.cat("POST", `items/${hug.id}/reserve`);
-  await people.cat("POST", `items/${hug.id}/delivered`);
+  const hugGift = (await people.cat("GET", "gifts")).body.gifts.find((g) => g.itemId === hug.id);
+  assert.equal((await people.cat("POST", `gifts/${hugGift.id}/delivered`)).status, 200);
   assert.equal((await people.ana("DELETE", `members/${people.cat.id}`)).status, 200);
   assert.equal((await people.cat("GET", "family")).status, 401);
   assert.equal((await listOf("ben", "ana")).find((i) => i.id === hug.id).status, "open");

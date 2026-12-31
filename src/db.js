@@ -98,6 +98,29 @@ export const MIGRATIONS = [
      type TEXT NOT NULL,
      data BLOB NOT NULL
    );`,
+
+  // Items can be wanted more than once, so reservations get their own table:
+  // one row for each time someone reserves some. Given ones outlive the giver.
+  `ALTER TABLE items ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1;
+   CREATE TABLE reservations (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+     member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+     count INTEGER NOT NULL DEFAULT 1,
+     occasion TEXT NOT NULL DEFAULT '',
+     delivered_at INTEGER,
+     given_at INTEGER
+   );
+   INSERT INTO reservations (item_id, member_id, occasion, delivered_at, given_at)
+     SELECT id, reserved_by, occasion, delivered_at, given_at FROM items
+     WHERE reserved_by IS NOT NULL OR given_at IS NOT NULL ORDER BY id;
+   CREATE INDEX reservations_item ON reservations(item_id);
+   CREATE INDEX reservations_member ON reservations(member_id);
+   DROP INDEX items_reserved;
+   ALTER TABLE items DROP COLUMN reserved_by;
+   ALTER TABLE items DROP COLUMN delivered_at;
+   ALTER TABLE items DROP COLUMN given_at;
+   ALTER TABLE items DROP COLUMN occasion;`,
 ];
 
 export function openDatabase(dir = process.env.DATA_DIR ?? "data") {

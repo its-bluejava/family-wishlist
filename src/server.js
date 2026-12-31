@@ -5,6 +5,7 @@ import { extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openDatabase } from "./db.js";
 import { handleApi } from "./api.js";
+import { closeAll } from "./live.js";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const PUBLIC = fileURLToPath(new URL("../public", import.meta.url));
@@ -71,6 +72,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
       db.close();
       process.exit(0);
     });
+    closeAll();
     server.closeIdleConnections();
     setTimeout(() => process.exit(0), 3000).unref();
   });

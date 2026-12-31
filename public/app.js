@@ -74,7 +74,7 @@ function form({ submit, onsubmit, cancel }, ...children) {
 }
 
 function openDialog(title, build) {
-  const dialog = h("dialog", { "aria-labelledby": "dialog-title", onclose: () => dialog.remove() });
+  const dialog = h("dialog", { "aria-labelledby": "dialog-title", onclose: () => { dialog.remove(); catchUp(); } });
   dialog.append(h("h2", { id: "dialog-title" }, title), ...[build(() => dialog.close())].flat());
   document.body.append(dialog);
   dialog.showModal();
@@ -112,6 +112,7 @@ function itemText(item, ...notes) {
     item.photo && h("img", { class: "photo", src: item.photo, alt: "", loading: "lazy" }),
     h("div", { class: "item-text" },
       h("h3", {}, item.name),
+      (item.count ?? item.wanted) > 1 && h("p", { class: "quantity" }, `Quantity: ${item.count ?? item.wanted}`),
       item.description && h("p", { class: "description" }, item.description),
       item.link &&
         h("a", { class: "outside", href: item.link, target: "_blank", rel: "noopener noreferrer" },
@@ -246,8 +247,19 @@ function renderHeader() {
 }
 
 let renderCount = 0;
-async function render({ keepPlace = false } = {}) {
+let rendering = 0;
+async function render(options) {
+  rendering++;
+  try {
+    await renderPage(options);
+  } finally {
+    rendering--;
+    catchUp();
+  }
+}
+async function renderPage({ keepPlace = false } = {}) {
   const current = ++renderCount;
+  outdated = false;
   document.querySelectorAll("dialog").forEach((d) => d.close());
 
   let page;
@@ -274,6 +286,7 @@ async function render({ keepPlace = false } = {}) {
   if (current !== renderCount) return; // The person has already moved on.
   document.title = `${title} · Family Wishlists`;
   renderHeader();
+  listen();
   main.replaceChildren(...page.filter(Boolean));
   if (!keepPlace) {
     window.scrollTo(0, 0);
@@ -281,6 +294,74 @@ async function render({ keepPlace = false } = {}) {
   }
 }
 const refresh = () => render({ keepPlace: true });
+
+// ---------------------------------------------------------------- live updates
+
+// The site says whenever a list changes, so reservations show up right away.
+// Hidden tabs don't listen, and catch up when they're looked at again.
+let live;
+let outdated = false;
+let catchUpTimer;
+
+const livePage = () => ["/", "/my-list", "/gifts"].includes(location.pathname) || location.pathname.startsWith("/family/");
+function listen() {
+  if (live && (!me || document.hidden)) {
+    live.close();
+    live = null;
+  }
+  if (!me || document.hidden || (live && live.readyState !== EventSource.CLOSED)) return;
+  live = new EventSource("/api/live");
+  // Anything could have changed while it wasn't connected.
+  live.onopen = () => { outdated = true; catchUp(); };
+  live.onmessage = ({ data }) => {
+    const [, person] = location.pathname.match(/^\/family\/(\d+)$/) ?? [];
+    if (person && person !== data) return;
+    outdated = true;
+    catchUp();
+  };
+}
+document.addEventListener("visibilitychange", listen);
+// The browser gives up for good after some errors, such as the site restarting.
+setInterval(listen, 15_000);
+
+// Waits for a good moment, so it never interrupts someone filling something in.
+function catchUp() {
+  clearTimeout(catchUpTimer);
+  catchUpTimer = setTimeout(async () => {
+    const busy = rendering || document.querySelector("dialog") || document.activeElement?.matches("input, textarea, select");
+    if (!outdated || busy || !me || !livePage()) return;
+    outdated = false;
+    const current = renderCount;
+    const { pathname, hash } = location;
+    try {
+      const route = ROUTES.map(([pattern, build]) => [pathname.match(pattern), build]).find(([m]) => m);
+      const [title, page] = await route[1](...route[0].slice(1));
+      // Someone who acted or moved on meanwhile already has something newer.
+      if (current !== renderCount || pathname !== location.pathname || hash !== location.hash) return;
+      if (document.querySelector("dialog")) return void (outdated = true);
+      swapPage(title, page.filter(Boolean));
+    } catch (error) {
+      if (error.status === 401) start(); // Otherwise keep what's there, and try again next time.
+    }
+  }, 150);
+}
+document.addEventListener("focusout", () => outdated && catchUp());
+
+// Replaces the page only if something on it is different, and keeps the
+// person's place: what they had open, and the button they were on.
+function swapPage(title, page) {
+  const next = h("main", {}, page);
+  const opened = [...main.querySelectorAll("details")];
+  [...next.querySelectorAll("details")].forEach((d, i) => { d.open = !!opened[i]?.open; });
+  const choices = (el) => [...el.querySelectorAll("select")].map((s) => s.value).join("\n");
+  const sameParts = main.childNodes.length === next.childNodes.length && [...main.childNodes].every((n, i) => n.isEqualNode(next.childNodes[i]));
+  if (sameParts && choices(main) === choices(next)) return;
+  const name = (el) => el.getAttribute("aria-label") ?? el.textContent;
+  const focused = main.contains(document.activeElement) && main !== document.activeElement ? name(document.activeElement) : null;
+  document.title = `${title} · Family Wishlists`;
+  main.replaceChildren(...next.childNodes);
+  if (focused) ([...main.querySelectorAll("a, button, summary")].find((el) => name(el) === focused) ?? main).focus({ preventScroll: true });
+}
 
 async function start() {
   try {
@@ -559,17 +640,38 @@ function sizeList(sizes) {
 async function memberPage(id) {
   if (Number(id) === me.id) return myListPage();
   const { member, items } = await api("GET", `members/${id}`);
-  const wishes = items.filter((i) => !i.given);
-  const given = items.filter((i) => i.given);
+  const wishes = items.filter((i) => i.wanted);
 
-  const act = (item, action, done) => () =>
+  const reserve = (item, count) =>
     attempt(async () => {
-      await api("POST", `items/${item.id}/${action}`);
+      await api("POST", `items/${item.id}/reserve`, { count });
       await refresh();
-      done();
+      toast(count > 1 ? `Reserved ${count}. They're on your Gifts to give list.` : "Reserved. It's on your Gifts to give list.");
     });
-  const reserve = (item) => act(item, "reserve", () => toast("Reserved. It's on your Gifts to give list."));
-  const release = (item) => act(item, "release", () => toast("No longer reserved."));
+  // Asks how many only when there's more than one to pick from.
+  const askReserve = (item) => () => {
+    if (item.left === 1) return reserve(item, 1);
+    openDialog(`Reserve ${item.name}`, (close) =>
+      form(
+        { submit: "Reserve", cancel: close, onsubmit: ({ count }) => { close(); return reserve(item, Number(count)); } },
+        field("How many?", h("input", { name: "count", type: "number", min: 1, max: item.left, required: true, value: 1 }), `${item.left} left to reserve.`),
+      ),
+    );
+  };
+  const release = (item) => () =>
+    attempt(async () => {
+      await api("POST", `items/${item.id}/release`);
+      await refresh();
+      toast("No longer reserved.");
+    });
+  const actions = (item) => [
+    item.wanted > 1 && item.left > 0 && h("span", { class: "quiet" }, `${item.left} of ${item.wanted} left`),
+    item.mine > 0 && h("span", { class: "status mine" }, item.wanted > 1 ? `${item.mine} reserved by you` : "Reserved by you"),
+    item.status === "taken" && h("span", { class: "status" }, item.wanted > 1 ? `All ${item.wanted} reserved` : "Reserved"),
+    item.left > 0 &&
+      h("button", { class: "primary", onclick: askReserve(item), "aria-label": `${item.mine ? "Reserve more" : "Reserve"} ${item.name}` }, item.mine ? "Reserve more" : "Reserve"),
+    item.canRelease && h("button", { onclick: release(item), "aria-label": `Un-reserve ${item.name}` }, "Un-reserve"),
+  ];
 
   return [member.name, [
     paperBand(member.paper, tag("h1", member.name, birthdayLine(member))),
@@ -582,25 +684,23 @@ async function memberPage(id) {
             h("li", { class: `item ${item.status}` },
               itemText(item),
               h("div", { class: "item-actions" },
-                item.status === "open" && h("button", { class: "primary", onclick: reserve(item), "aria-label": `Reserve ${item.name}` }, "Reserve"),
-                item.status === "taken" && h("span", { class: "status" }, "Reserved"),
-                item.status === "mine" && [
-                  h("span", { class: "status mine" }, "Reserved by you"),
-                  h("button", { onclick: release(item), "aria-label": `Un-reserve ${item.name}` }, "Un-reserve"),
-                ],
+                actions(item),
               ),
             )))
         : h("p", { class: "quiet" }, `${member.name} hasn't added anything yet.`),
       wishes.length > 0 && h("p", { class: "hint" }, `${member.name} can't see what's reserved.`),
     ),
-    givenList(given),
+    givenList(items),
     labelPicker(member),
   ]];
 }
 
-const givenList = (items) =>
-  items.length > 0 &&
-  h("details", {}, h("summary", {}, `Already given (${items.length})`), h("ul", { class: "plain" }, items.map((i) => h("li", {}, i.name))));
+function givenList(items) {
+  const given = items.filter((i) => i.given);
+  return given.length > 0 &&
+    h("details", {}, h("summary", {}, `Already given (${given.length})`),
+      h("ul", { class: "plain" }, given.map((i) => h("li", {}, i.name, i.given > 1 && ` × ${i.given}`))));
+}
 
 // ---------------------------------------------------------------- my list
 
@@ -621,6 +721,7 @@ function itemDialog(item) {
       },
       field("Name", h("input", { name: "name", required: true, maxlength: 120, autocomplete: "off", value: item?.name })),
       field("Description", h("textarea", { name: "description", rows: 3, maxlength: 1000, value: item?.description }), "Color, size, or anything that helps someone get the right one."),
+      field("Quantity", h("input", { name: "quantity", type: "number", min: 1, max: 99, required: true, value: item?.wanted ?? 1 }), "If you'd like more than one, different people can each reserve some."),
       ...extras.fields,
     ),
   );
@@ -628,7 +729,7 @@ function itemDialog(item) {
 
 async function myListPage() {
   const { items } = await api("GET", `members/${me.id}`);
-  const wishes = items.filter((i) => !i.given);
+  const wishes = items.filter((i) => i.wanted);
   const remove = (item) => attempt(async () => {
     const { bought } = await api("GET", `items/${item.id}/bought`);
     confirmDialog({
@@ -659,7 +760,7 @@ async function myListPage() {
           )))
       : h("div", { class: "empty" }, h("p", {}, "Your list is empty. Add something you'd love, from any store or none at all.")),
     wishes.length > 0 && h("p", { class: "hint" }, "The family can reserve things from your list. You won't see which, so it stays a surprise."),
-    givenList(items.filter((i) => i.given)),
+    givenList(items),
   ]];
 }
 
@@ -696,7 +797,7 @@ async function giftsPage() {
 // Changes a gift, then offers to undo it if there's a way back.
 const changeGift = (gift, action, message, { body, undo } = {}) =>
   attempt(async () => {
-    await api("POST", `items/${gift.id}/${action}`, body);
+    await api("POST", `gifts/${gift.id}/${action}`, body);
     await refresh();
     toast(message, undo && { label: "Undo", run: () => changeGift(gift, undo, "Undone.") });
   });
@@ -723,6 +824,8 @@ function giftsByPerson(gifts, actions) {
         h("li", { class: "item" },
           itemText(gift,
             gift.surprise && h("p", { class: "quiet" }, "Not from their list"),
+            !gift.removed && gift.tooMany && !gift.givenAt &&
+              h("p", { class: "notice" }, `${person.name} now wants ${gift.tooMany.wanted}, but the family has reserved ${gift.tooMany.reserved}.`),
             gift.removed && h("p", { class: "notice" }, `${person.name} has since taken this off their list.`)),
           h("div", { class: "item-actions" }, actions(gift)),
         ))),
@@ -801,14 +904,14 @@ function readyTab(gifts, given, occasions) {
       title: `Has ${gift.owner.name} been given it?`,
       body: gift.surprise
         ? `“${gift.name}” will show as given on ${gift.owner.name}'s page, so wait until they've opened it.`
-        : `“${gift.name}” comes off ${gift.owner.name}'s wishlist and shows there as given, so wait until they've opened it.`,
+        : `“${gift.name}”${gift.count > 1 ? ` (${gift.count})` : ""} comes off ${gift.owner.name}'s wishlist and shows there as given, so wait until they've opened it.`,
       confirm: "Yes, given",
       run: () => changeGift(gift, "given", "Marked as given.", { undo: "not-given" }),
     });
   const label = (gift) => (event) =>
     attempt(async () => {
       const occasion = event.target.value;
-      await api("PUT", `items/${gift.id}/occasion`, { occasion });
+      await api("PUT", `gifts/${gift.id}/occasion`, { occasion });
       toast(occasion ? `Labeled for ${occasion}.` : "Label removed.");
     });
   return [
@@ -828,7 +931,7 @@ function readyTab(gifts, given, occasions) {
     given.length > 0 &&
       h("details", {}, h("summary", {}, `Gifts you've given (${given.length})`),
         h("ul", { class: "plain" }, given.map((g) =>
-          h("li", {}, g.name, h("span", { class: "quiet" }, ` for ${g.owner.name}${g.occasion ? `, ${g.occasion}` : ""}`))))),
+          h("li", {}, g.name, g.count > 1 && ` × ${g.count}`, h("span", { class: "quiet" }, ` for ${g.owner.name}${g.occasion ? `, ${g.occasion}` : ""}`))))),
   ];
 }
 

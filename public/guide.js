@@ -15,6 +15,7 @@ export const GUIDE = [
     steps: [
       "Open [My list](/my-list) and select Add item.",
       "Give it a name. A description helps people get the right color or size.",
+      "If you want more than one, change the quantity.",
       "Paste a link if you have one, from any store. The site looks for a photo there. If it can't find one, select Upload a photo.",
     ],
     note: "You can edit or remove items whenever you like. You won't be told if something is reserved, so it stays a surprise.",
@@ -24,9 +25,10 @@ export const GUIDE = [
     steps: [
       "Open [Family](/) and choose a person.",
       "Find something on their wishlist and select Reserve.",
-      "Buy it, or make it. Nobody else can reserve it now.",
+      "If they want more than one, choose how many you'll get. Others can reserve the rest.",
+      "Buy it, or make it. Nobody else can reserve what you've reserved.",
     ],
-    note: "The person can't see that it's reserved. The rest of the family sees \"Reserved\", but not that it was you. Changed your mind? Select Un-reserve and it opens up again.",
+    note: "The person can't see that it's reserved. The rest of the family sees \"Reserved\", but not that it was you. Reservations show up on everyone else's open pages right away. Changed your mind? Select Un-reserve and it opens up again.",
   },
   {
     title: "Once you have the gift",
