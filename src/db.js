@@ -121,6 +121,29 @@ export const MIGRATIONS = [
    ALTER TABLE items DROP COLUMN delivered_at;
    ALTER TABLE items DROP COLUMN given_at;
    ALTER TABLE items DROP COLUMN occasion;`,
+
+  // People can split the cost of an item. Money is in cents. Once a pool is
+  // full, it gets a reservation that belongs to whoever orders the gift.
+  `ALTER TABLE items ADD COLUMN price INTEGER;
+   ALTER TABLE items ADD COLUMN split INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE pools (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+     reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
+     total INTEGER NOT NULL,
+     ordered_at INTEGER
+   );
+   CREATE INDEX pools_item ON pools(item_id);
+   CREATE INDEX pools_reservation ON pools(reservation_id);
+   CREATE TABLE contributions (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     pool_id INTEGER NOT NULL REFERENCES pools(id) ON DELETE CASCADE,
+     member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+     amount INTEGER NOT NULL,
+     paid_at INTEGER,
+     UNIQUE (pool_id, member_id)
+   );
+   CREATE INDEX contributions_member ON contributions(member_id);`,
 ];
 
 export function openDatabase(dir = process.env.DATA_DIR ?? "data") {

@@ -397,8 +397,123 @@ test("open pages hear about changes, but owners never hear about reservations", 
   cat.stop.abort();
 });
 
+test("people can split the cost, and one of them orders", async () => {
+  assert.equal((await people.ana("POST", "items", { name: "x", split: true })).status, 400);
+  assert.equal((await people.ana("POST", "items", { name: "x", split: true, price: "50", quantity: 2 })).status, 400);
+  assert.equal((await people.ana("POST", "items", { name: "x", price: "lots" })).status, 400);
+  const add = async (name) => (await people.ana("POST", "items", { name, price: "$1,200.50", split: true })).body.id;
+  const id = await add("Bike");
+  const seenBy = async (who) => (await listOf(who, "ana")).find((i) => i.id === id);
+  const giftOf = async (who, itemId = id) => (await people[who]("GET", "gifts")).body.gifts.find((g) => g.itemId === itemId);
+  const chip = async (who, amount, itemId = id) => (await people[who]("PUT", `items/${itemId}/contribution`, { amount })).status;
+  const step = async (who, path, body) => (await people[who](path.includes("paid/") || path.includes("total") ? "PUT" : "POST", `pools/${path}`, body)).status;
+  const ownBefore = await seenBy("ana");
+  assert.equal(ownBefore.price, 120050);
+  assert.equal((await seenBy("ben")).canChipIn, true);
+
+  assert.equal(await chip("ana", 10), 400);
+  assert.equal(await chip("ben", "0"), 400);
+  assert.equal(await chip("ben", "1200.51"), 409);
+  assert.equal(await chip("ben", "700"), 200);
+  assert.equal((await people.cat("POST", `items/${id}/reserve`)).status, 409);
+
+  // Others see how far along it is, and only people in it see who.
+  const outside = await seenBy("cat");
+  assert.deepEqual(outside.pool, { id: outside.pool.id, total: 120050, raised: 70000, left: 50050, mine: 0 });
+  assert.equal(outside.status, "open");
+  const pool = outside.pool.id;
+  assert.equal(await step("cat", `${pool}/ordered`), 404);
+  assert.equal(await chip("cat", "500.51"), 409);
+  assert.equal(await chip("cat", "400"), 200);
+  assert.deepEqual((await giftOf("cat")).pool.people.map((p) => [p.name, p.amount]), [["ben", 70000], ["cat", 40000]]);
+
+  // The owner changing the price or the switch doesn't disturb it, or tell them anything.
+  assert.equal((await people.ana("PUT", `items/${id}`, { name: "Bike", price: "1100", split: false })).status, 200);
+  assert.equal((await seenBy("ben")).pool.total, 120050);
+  assert.equal(await step("ben", `${pool}/total`, { total: "1000" }), 400);
+  assert.equal(await step("cat", `${pool}/total`, { total: "1100" }), 200); // Exactly what's promised, so it's covered.
+  let ben = await giftOf("ben");
+  assert.equal(ben.pool.orderer.me, true);
+  assert.equal((await giftOf("cat")).pool.orderer.name, "ben");
+  assert.equal((await seenBy("ben")).left, 0);
+
+  // Pulling out opens it up again, and handing over the ordering works until money moves.
+  assert.equal((await people.cat("DELETE", `items/${id}/contribution`)).status, 200);
+  assert.equal((await giftOf("ben")).pool.orderer, null);
+  assert.equal(await step("ben", `${pool}/ordered`), 409);
+  assert.equal(await chip("cat", "400"), 200);
+  assert.equal((await people.ben("POST", `gifts/${(await giftOf("ben")).id}/release`)).status, 404);
+  assert.equal(await step("cat", `${pool}/orderer`), 200);
+  assert.equal(await step("ben", `${pool}/ordered`), 409);
+  assert.equal(await step("ben", `${pool}/orderer`), 200);
+  assert.equal((await people.ana("GET", `items/${id}/bought`)).body.bought, false);
+  assert.equal(await step("ben", `${pool}/ordered`), 200);
+  assert.equal((await people.ana("GET", `items/${id}/bought`)).body.bought, true);
+  assert.equal(await step("cat", `${pool}/orderer`), 409);
+  assert.equal(await chip("cat", "300"), 409);
+  assert.equal((await people.cat("DELETE", `items/${id}/contribution`)).status, 409);
+
+  assert.equal(await step("cat", `${pool}/paid/${people.cat.id}`, { paid: true }), 404);
+  assert.equal(await step("ben", `${pool}/paid/${people.cat.id}`, { paid: true }), 200);
+  assert.equal((await giftOf("cat")).pool.people.find((p) => p.me).paid, true);
+  const own = await seenBy("ana");
+  assert.deepEqual(own, { ...ownBefore, price: 110000, split: false });
+
+  // Both givers see it move along together.
+  ben = await giftOf("ben");
+  assert.equal((await people.cat("POST", `gifts/${ben.id}/delivered`)).status, 404);
+  assert.equal((await people.ben("POST", `gifts/${ben.id}/delivered`, { occasion: "Christmas" })).status, 200);
+  assert.deepEqual([(await giftOf("cat")).delivered, (await giftOf("cat")).occasion], [true, "Christmas"]);
+  assert.equal((await people.ben("POST", `gifts/${ben.id}/given`)).status, 200);
+  assert.deepEqual([(await seenBy("ana")).wanted, (await seenBy("ana")).given], [0, 1]);
+  assert.equal(await step("ben", `${pool}/paid/${people.cat.id}`, { paid: false }), 200);
+
+  // Two people going for the last of it can't cover it twice, and reserving outright rules it out.
+  const next = await add("Desk");
+  await chip("ben", "1200", next);
+  await people.ben("DELETE", `items/${next}/contribution`);
+  await chip("ben", "0.50", next);
+  const visitor = (await people.ana("POST", "items", { name: "Chair", price: 30, split: true })).body.id;
+  assert.equal((await people.ben("POST", `items/${visitor}/reserve`)).status, 200);
+  assert.equal(await chip("cat", "10", visitor), 409);
+  await people.ben("POST", `items/${visitor}/release`);
+  await people.ben("DELETE", `items/${next}/contribution`);
+  assert.equal(await giftOf("ben", next), undefined);
+  for (const item of [next, visitor]) await people.ana("DELETE", `items/${item}`);
+});
+
+test("removing someone who was chipping in leaves the others in place", async () => {
+  const invite = (await people.ana("GET", "organizer")).body.families[0].invite;
+  const join = async (username) => {
+    const person = client();
+    person.id = (await person("POST", "signup", { username, name: username, password: pw("z"), invite })).body.me.id;
+    return person;
+  };
+  const [dee, eli] = [await join("dee"), await join("eli")];
+  const items = [];
+  for (const name of ["Tent", "Stove"]) items.push((await people.ana("POST", "items", { name, price: 100, split: true })).body.id);
+  const poolOf = async (id) => (await people.ben("GET", "gifts")).body.gifts.find((g) => g.itemId === id).pool;
+  for (const id of items) {
+    await people.ben("PUT", `items/${id}/contribution`, { amount: 40 });
+    await dee("PUT", `items/${id}/contribution`, { amount: 60 });
+    assert.equal((await poolOf(id)).orderer.name, "dee");
+  }
+  // One dee is ordering, and one Ben ordered with dee's money.
+  await dee("POST", `pools/${(await poolOf(items[0])).id}/ordered`);
+  await people.ben("POST", `pools/${(await poolOf(items[1])).id}/orderer`);
+  await people.ben("POST", `pools/${(await poolOf(items[1])).id}/ordered`);
+  assert.equal((await people.ana("DELETE", `members/${dee.id}`)).status, 200);
+  const [open, ordered] = [await poolOf(items[0]), await poolOf(items[1])];
+  assert.deepEqual([open.left, open.orderer, open.locked, open.ordered], [6000, null, false, false]);
+  assert.deepEqual([ordered.left, ordered.orderer.me, ordered.people[0].name], [0, true, "Someone who left"]);
+  await people.ana("DELETE", `members/${eli.id}`);
+  for (const id of items) await people.ana("DELETE", `items/${id}`);
+  await people.ben("DELETE", `items/${items[0]}/contribution`);
+  assert.equal((await people.ben("GET", "gifts")).body.gifts.some((g) => g.itemId === items[0]), false);
+});
+
 test("only owners change their items, and the giver keeps a removed one", async () => {
-  const gift = (await people.ben("GET", "gifts")).body.gifts.find((g) => !g.givenAt && !g.surprise);
+  const gift = (await people.ben("GET", "gifts")).body.gifts.find((g) => !g.givenAt && !g.surprise && !g.pool);
   assert.equal((await people.cat("PUT", `items/${gift.itemId}`, { name: "Mine" })).status, 404);
   assert.equal((await people.cat("DELETE", `items/${gift.itemId}`)).status, 404);
   assert.equal((await people.ana("DELETE", `items/${gift.itemId}`)).status, 200);

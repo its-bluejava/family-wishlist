@@ -112,6 +112,10 @@ dd { font-weight: 600; }
 .item.taken h3 { color: var(--quiet); font-weight: 500; }
 .outside { justify-self: start; padding-block: .15rem; }
 .notice { color: var(--danger); font-size: .9rem; }
+.pool { display: grid; gap: .3rem; margin-top: .3rem; font-size: .95rem; }
+.pool .next { font-weight: 600; }
+.check { display: flex; gap: .5rem; align-items: center; font-weight: inherit; }
+.check input { width: 1.15rem; height: 1.15rem; flex: none; }
 .item-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 60%; gap: .5rem; align-items: center; }
 .status { padding: .3rem .7rem; border-radius: 6px; background: var(--ground); color: var(--quiet); font-weight: 600; font-size: .9rem; white-space: nowrap; }
 .status.mine { background: var(--mine-ground); color: var(--mine); }

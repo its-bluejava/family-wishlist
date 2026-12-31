@@ -24,6 +24,10 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
+// Amounts travel in cents.
+const money = (cents) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 ? 2 : 0 })}`;
+const moneyInput = (name, cents, props) =>
+  h("input", { name, inputmode: "decimal", autocomplete: "off", maxlength: 12, value: cents ? (cents / 100).toFixed(cents % 100 ? 2 : 0) : "", ...props });
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 let toastTimer;
@@ -113,6 +117,7 @@ function itemText(item, ...notes) {
     h("div", { class: "item-text" },
       h("h3", {}, item.name),
       (item.count ?? item.wanted) > 1 && h("p", { class: "quantity" }, `Quantity: ${item.count ?? item.wanted}`),
+      item.price && h("p", { class: "quantity" }, money(item.price), (item.count ?? item.wanted) > 1 && " each"),
       item.description && h("p", { class: "description" }, item.description),
       item.link &&
         h("a", { class: "outside", href: item.link, target: "_blank", rel: "noopener noreferrer" },
@@ -287,11 +292,17 @@ async function renderPage({ keepPlace = false } = {}) {
   document.title = `${title} · Family Wishlists`;
   renderHeader();
   listen();
-  main.replaceChildren(...page.filter(Boolean));
+  const next = h("main", {}, page);
+  if (keepPlace && location.pathname === "/gifts") keepOpen(next); // Checking off who paid shouldn't close the list.
+  main.replaceChildren(...next.childNodes);
   if (!keepPlace) {
     window.scrollTo(0, 0);
     main.focus({ preventScroll: true });
   }
+}
+function keepOpen(next) {
+  const opened = [...main.querySelectorAll("details")];
+  [...next.querySelectorAll("details")].forEach((d, i) => { d.open = !!opened[i]?.open; });
 }
 const refresh = () => render({ keepPlace: true });
 
@@ -328,7 +339,7 @@ setInterval(listen, 15_000);
 function catchUp() {
   clearTimeout(catchUpTimer);
   catchUpTimer = setTimeout(async () => {
-    const busy = rendering || document.querySelector("dialog") || document.activeElement?.matches("input, textarea, select");
+    const busy = rendering || document.querySelector("dialog") || document.activeElement?.matches("input:not([type=checkbox]), textarea, select");
     if (!outdated || busy || !me || !livePage()) return;
     outdated = false;
     const current = renderCount;
@@ -351,9 +362,8 @@ document.addEventListener("focusout", () => outdated && catchUp());
 // person's place: what they had open, and the button they were on.
 function swapPage(title, page) {
   const next = h("main", {}, page);
-  const opened = [...main.querySelectorAll("details")];
-  [...next.querySelectorAll("details")].forEach((d, i) => { d.open = !!opened[i]?.open; });
-  const choices = (el) => [...el.querySelectorAll("select")].map((s) => s.value).join("\n");
+  keepOpen(next);
+  const choices = (el) => [...el.querySelectorAll("select, input")].map((s) => `${s.value} ${s.checked}`).join("\n");
   const sameParts = main.childNodes.length === next.childNodes.length && [...main.childNodes].every((n, i) => n.isEqualNode(next.childNodes[i]));
   if (sameParts && choices(main) === choices(next)) return;
   const name = (el) => el.getAttribute("aria-label") ?? el.textContent;
@@ -664,10 +674,20 @@ async function memberPage(id) {
       await refresh();
       toast("No longer reserved.");
     });
+  const poolActions = ({ pool, ...item }) => [
+    pool.left > 0 && h("span", { class: "quiet" }, `${money(pool.raised)} of ${money(pool.total)} chipped in`),
+    pool.mine > 0 && h("a", { class: "status mine", href: "/gifts" }, `You're in for ${money(pool.mine)}`),
+    !pool.left && !pool.mine && h("span", { class: "status" }, "Reserved"),
+    pool.left > 0 && !pool.mine &&
+      h("button", { class: "primary", onclick: () => chipInDialog(item, pool), "aria-label": `Chip in for ${item.name}` }, "Chip in"),
+  ];
   const actions = (item) => [
+    item.pool && poolActions(item),
+    !item.pool && item.canChipIn &&
+      h("button", { onclick: () => chipInDialog(item), "aria-label": `Chip in for ${item.name}` }, "Chip in"),
     item.wanted > 1 && item.left > 0 && h("span", { class: "quiet" }, `${item.left} of ${item.wanted} left`),
     item.mine > 0 && h("span", { class: "status mine" }, item.wanted > 1 ? `${item.mine} reserved by you` : "Reserved by you"),
-    item.status === "taken" && h("span", { class: "status" }, item.wanted > 1 ? `All ${item.wanted} reserved` : "Reserved"),
+    item.status === "taken" && !item.pool && h("span", { class: "status" }, item.wanted > 1 ? `All ${item.wanted} reserved` : "Reserved"),
     item.left > 0 &&
       h("button", { class: "primary", onclick: askReserve(item), "aria-label": `${item.mine ? "Reserve more" : "Reserve"} ${item.name}` }, item.mine ? "Reserve more" : "Reserve"),
     item.canRelease && h("button", { onclick: release(item), "aria-label": `Un-reserve ${item.name}` }, "Un-reserve"),
@@ -695,6 +715,26 @@ async function memberPage(id) {
   ]];
 }
 
+// Joins a shared gift, or changes how much someone is in for.
+function chipInDialog({ id, itemId = id, name, price }, pool) {
+  const left = pool ? pool.left + pool.mine : price;
+  openDialog(pool?.mine ? "Change your amount" : `Chip in for ${name}`, (close) =>
+    form(
+      {
+        submit: pool?.mine ? "Save" : "Chip in",
+        cancel: close,
+        onsubmit: async ({ amount }) => {
+          const { full } = await api("PUT", `items/${itemId}/contribution`, { amount });
+          await refresh();
+          toast(full ? "That covers it! See who's ordering on your Gifts to give list." : "You're in. It's on your Gifts to give list.");
+        },
+      },
+      field("How much?", moneyInput("amount", pool?.mine, { required: true }), `Up to ${money(left)}. You don't pay anything now.`),
+      h("p", { class: "hint" }, "Once the full amount is covered, one of you orders it and the others pay them back. Everyone who chips in can see each other's names and amounts."),
+    ),
+  );
+}
+
 function givenList(items) {
   const given = items.filter((i) => i.given);
   return given.length > 0 &&
@@ -704,15 +744,33 @@ function givenList(items) {
 
 // ---------------------------------------------------------------- my list
 
+const SPLIT_FROM = 100; // Dollars.
+
 function itemDialog(item) {
   const extras = linkAndPhoto(item);
+  const quantity = h("input", { name: "quantity", type: "number", min: 1, max: 99, required: true, value: item?.wanted ?? 1 });
+  const price = moneyInput("price", item?.price);
+  const split = h("input", { name: "split", type: "checkbox", id: "f-split" });
+  split.checked = !!item?.split;
+  // Turns itself on for bigger gifts, until the person chooses for themselves.
+  let chosen = !!item;
+  split.addEventListener("change", () => { chosen = true; });
+  const suggest = () => {
+    const amount = Number(price.value.replace(/[$,\s]/g, ""));
+    split.disabled = !(amount > 0) || Number(quantity.value) > 1;
+    if (split.disabled) split.checked = false;
+    else if (!chosen) split.checked = amount >= SPLIT_FROM;
+  };
+  price.addEventListener("input", suggest);
+  quantity.addEventListener("input", suggest);
+  suggest();
   openDialog(item ? "Edit item" : "Add to your list", (close) =>
     form(
       {
         submit: item ? "Save" : "Add item",
         cancel: close,
         onsubmit: async (values) => {
-          const body = { ...values, photo: await extras.result() };
+          const body = { ...values, split: split.checked, photo: await extras.result() };
           if (item) await api("PUT", `items/${item.id}`, body);
           else await api("POST", "items", body);
           await refresh();
@@ -721,7 +779,11 @@ function itemDialog(item) {
       },
       field("Name", h("input", { name: "name", required: true, maxlength: 120, autocomplete: "off", value: item?.name })),
       field("Description", h("textarea", { name: "description", rows: 3, maxlength: 1000, value: item?.description }), "Color, size, or anything that helps someone get the right one."),
-      field("Quantity", h("input", { name: "quantity", type: "number", min: 1, max: 99, required: true, value: item?.wanted ?? 1 }), "If you'd like more than one, different people can each reserve some."),
+      field("Quantity", quantity, "If you'd like more than one, different people can each reserve some."),
+      field("Price (optional)", price, "In dollars, for one."),
+      h("div", { class: "field" },
+        h("label", { class: "check", for: "f-split" }, split, "Let people chip in together"),
+        h("p", { class: "hint" }, `Several people can split the cost. Needs a price and a quantity of 1, and turns on by itself from ${money(SPLIT_FROM * 100)}.`)),
       ...extras.fields,
     ),
   );
@@ -753,7 +815,7 @@ async function myListPage() {
     wishes.length
       ? h("ul", { class: "items" }, wishes.map((item) =>
           h("li", { class: "item" },
-            itemText(item),
+            itemText(item, item.split && h("p", { class: "quiet" }, "People can chip in")),
             h("div", { class: "item-actions" },
               h("button", { onclick: () => itemDialog(item), "aria-label": `Edit ${item.name}` }, "Edit"),
               h("button", { onclick: () => remove(item), "aria-label": `Remove ${item.name}` }, "Remove")),
@@ -785,7 +847,7 @@ async function giftsPage() {
 
   return ["Gifts to give", [
     h("h1", {}, "Gifts to give"),
-    h("p", { class: "lead" }, "Only you can see this page."),
+    h("p", { class: "lead" }, "Only you can see this page. If you chip in for a gift, the others chipping in see that one too."),
     h("nav", { class: "switch tabs", "aria-label": "Gifts to give" },
       tabLink("reserved", `Reserved (${reserved.length})`),
       tabLink("ready", `Ready to give (${ready.length})`),
@@ -824,12 +886,83 @@ function giftsByPerson(gifts, actions) {
         h("li", { class: "item" },
           itemText(gift,
             gift.surprise && h("p", { class: "quiet" }, "Not from their list"),
+            gift.pool && poolDetails(gift),
             !gift.removed && gift.tooMany && !gift.givenAt &&
               h("p", { class: "notice" }, `${person.name} now wants ${gift.tooMany.wanted}, but the family has reserved ${gift.tooMany.reserved}.`),
             gift.removed && h("p", { class: "notice" }, `${person.name} has since taken this off their list.`)),
           h("div", { class: "item-actions" }, actions(gift)),
         ))),
     ));
+}
+
+const changeGroup = (path, body, message, method = "PUT") =>
+  attempt(async () => {
+    await api(method, path, body);
+    await refresh();
+    toast(message);
+  });
+
+// Who's chipping in for a gift, what happens next, and who still owes what.
+function poolDetails(gift) {
+  const { pool } = gift;
+  const { orderer } = pool;
+  const me = pool.people.find((p) => p.me);
+  const next = !orderer
+    ? `${money(pool.raised)} of ${money(pool.total)} chipped in, ${money(pool.left)} to go.`
+    : orderer.me
+      ? pool.ordered || gift.delivered ? "You ordered this one." : "It's covered, and you're the one ordering it."
+      : `${orderer.name} ${pool.ordered || gift.delivered ? "ordered this one" : "is ordering this one"}. ${me.paid ? `You've paid them back.` : `You owe them ${money(me.amount)}.`}`;
+  return h("div", { class: "pool" },
+    h("p", { class: "next" }, next),
+    !orderer && gift.price && gift.price !== pool.total &&
+      h("p", { class: "notice" }, `${gift.owner.name} now has the price as ${money(gift.price)}.`),
+    h("ul", { class: "plain" }, pool.people.map((p) => {
+      const line = `${p.me ? "You" : p.name}: ${money(p.amount)}`;
+      if (!orderer) return h("li", {}, line);
+      if (p.ordering) return h("li", {}, line, h("span", { class: "quiet" }, " (ordering)"));
+      if (!orderer.me || !p.id) return h("li", {}, line, p.paid && h("span", { class: "quiet" }, " (paid back)"));
+      const box = h("input", { type: "checkbox", onchange: () => changeGroup(`pools/${pool.id}/paid/${p.id}`, { paid: box.checked }, box.checked ? `${p.name} has paid you back.` : `${p.name} hasn't paid you back yet.`) });
+      if (p.paid) box.setAttribute("checked", "");
+      return h("li", {}, h("label", { class: "check" }, box, `${line}, paid you back`));
+    })));
+}
+
+// What someone can do with a shared gift before it's ready to give.
+function poolActions(gift, haveIt) {
+  const { pool } = gift;
+  const pullOut = () =>
+    confirmDialog({
+      title: "Pull out of this gift?",
+      body: `Your ${money(pool.mine)} goes back to being needed${pool.orderer ? ", and nobody orders it until it's covered again" : ""}.`,
+      confirm: "Pull out",
+      danger: true,
+      run: async () => { await api("DELETE", `items/${gift.itemId}/contribution`); await refresh(); toast("You're no longer chipping in."); },
+    });
+  const changeTotal = () =>
+    openDialog("Change the total", (close) =>
+      form(
+        {
+          submit: "Save",
+          cancel: close,
+          onsubmit: async ({ total }) => {
+            await api("PUT", `pools/${pool.id}/total`, { total });
+            await refresh();
+            toast("Total changed.");
+          },
+        },
+        field("Total", moneyInput("total", pool.total, { required: true }), "For when the price changed, or to cover tax and shipping."),
+      ));
+  const named = (label, props) => h("button", { "aria-label": `${label}: ${gift.name}`, ...props }, label);
+  return [
+    pool.orderer?.me && !pool.ordered && named("I've ordered it", { class: "primary", onclick: () => changeGroup(`pools/${pool.id}/ordered`, {}, "Marked as ordered. The others can see it's time to pay you back.", "POST") }),
+    pool.orderer?.me && named("I have it", { class: pool.ordered ? "primary" : null, onclick: () => haveIt(gift) }),
+    pool.orderer?.me && pool.ordered && named("Not ordered yet", { onclick: () => changeGroup(`pools/${pool.id}/not-ordered`, {}, "Marked as not ordered yet.", "POST") }),
+    pool.orderer && !pool.orderer.me && !pool.locked &&
+      named("I'll order it instead", { onclick: () => changeGroup(`pools/${pool.id}/orderer`, {}, "You're now the one ordering it.", "POST") }),
+    !pool.orderer && !gift.removed && named("Change amount", { onclick: () => chipInDialog(gift, pool) }),
+    !pool.orderer && !gift.removed && named("Change total", { onclick: changeTotal }),
+    !pool.locked && named("Pull out", { onclick: pullOut }),
+  ];
 }
 
 function reservedTab(gifts, occasions) {
@@ -851,7 +984,7 @@ function reservedTab(gifts, occasions) {
   if (!gifts.length) {
     return [h("div", { class: "empty" }, h("p", {}, "Nothing reserved right now. ", h("a", { href: "/" }, "Pick someone"), " and look through their list."))];
   }
-  return giftsByPerson(gifts, (gift) => [
+  return giftsByPerson(gifts, (gift) => gift.pool ? poolActions(gift, haveIt) : [
     h("button", { class: "primary", onclick: () => haveIt(gift), "aria-label": `I have it: ${gift.name}` }, "I have it"),
     h("button", { onclick: () => changeGift(gift, "release", "No longer reserved."), "aria-label": `Un-reserve ${gift.name}` }, "Un-reserve"),
   ]);
@@ -917,7 +1050,7 @@ function readyTab(gifts, given, occasions) {
   return [
     h("div", { class: "actions" }, h("button", { type: "button", onclick: () => surpriseDialog(occasions) }, "Add a gift that's not on a list")),
     ...(gifts.length
-      ? giftsByPerson(gifts, (gift) => [
+      ? giftsByPerson(gifts, (gift) => gift.pool && !gift.pool.orderer.me ? [h("span", { class: "status" }, `${gift.pool.orderer.name} has it`)] : [
           occasionSelect(occasions, gift.occasion, { "aria-label": `Occasion for ${gift.name}`, onchange: label(gift) }),
           h("button", { class: "primary", onclick: () => give(gift), "aria-label": `Mark ${gift.name} as given` }, "Given"),
           gift.surprise
@@ -931,7 +1064,7 @@ function readyTab(gifts, given, occasions) {
     given.length > 0 &&
       h("details", {}, h("summary", {}, `Gifts you've given (${given.length})`),
         h("ul", { class: "plain" }, given.map((g) =>
-          h("li", {}, g.name, g.count > 1 && ` × ${g.count}`, h("span", { class: "quiet" }, ` for ${g.owner.name}${g.occasion ? `, ${g.occasion}` : ""}`))))),
+          h("li", {}, g.name, g.count > 1 && ` × ${g.count}`, h("span", { class: "quiet" }, ` for ${g.owner.name}${g.occasion ? `, ${g.occasion}` : ""}`), g.pool && poolDetails(g))))),
   ];
 }
 

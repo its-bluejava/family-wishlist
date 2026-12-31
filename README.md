@@ -91,6 +91,8 @@ named `before-update-...db`.
 - Items can have a quantity, and people can each reserve some until it's used up. If the owner lowers it below what's
   reserved, the givers see a note and the owner isn't told.
 - Open pages update by themselves when a list or reservation changes. The list's owner gets no signal about reservations.
+- Items with a price can be split. People promise amounts until it's covered, the biggest contributor is picked to order
+  it, and they check off who has paid them back. The site never handles money.
 - A gift goes from reserved, to ready to give (the giver has it, and can label it with an occasion), to given.
   Only then does it leave the owner's wishlist. An owner who tries to remove a gift that is ready to give is warned that it was bought.
 - Pasting a link looks for a product photo there. Some stores block that, so people can also upload one. The server only

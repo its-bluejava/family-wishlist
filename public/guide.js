@@ -16,6 +16,7 @@ export const GUIDE = [
       "Open [My list](/my-list) and select Add item.",
       "Give it a name. A description helps people get the right color or size.",
       "If you want more than one, change the quantity.",
+      "For something expensive, add the price and turn on Let people chip in together.",
       "Paste a link if you have one, from any store. The site looks for a photo there. If it can't find one, select Upload a photo.",
     ],
     note: "You can edit or remove items whenever you like. You won't be told if something is reserved, so it stays a surprise.",
@@ -29,6 +30,16 @@ export const GUIDE = [
       "Buy it, or make it. Nobody else can reserve what you've reserved.",
     ],
     note: "The person can't see that it's reserved. The rest of the family sees \"Reserved\", but not that it was you. Reservations show up on everyone else's open pages right away. Changed your mind? Select Un-reserve and it opens up again.",
+  },
+  {
+    title: "Split the cost of a gift",
+    steps: [
+      "On someone's page, select Chip in next to the gift and enter how much. This is a promise, so you don't pay anything yet.",
+      "Once the full amount is covered, whoever put in the most is picked to order it. Someone else can select I'll order it instead on their [Gifts to give](/gifts) page.",
+      "The person ordering selects I've ordered it. Everyone else pays them back however you normally would, like Venmo or cash.",
+      "The person who ordered checks off each person who has paid them back.",
+    ],
+    note: "People chipping in see each other's names and amounts. The rest of the family only sees how much is covered, and the person it's for sees nothing.",
   },
   {
     title: "Once you have the gift",

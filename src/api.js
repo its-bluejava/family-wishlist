@@ -91,6 +91,13 @@ const ROUTES = [
   ["DELETE", /^\/api\/items\/(\d+)$/, removeItem, "member"],
   ["POST", /^\/api\/items\/(\d+)\/reserve$/, reserveItem, "member"],
   ["POST", /^\/api\/items\/(\d+)\/release$/, releaseItem, "member"],
+  ["PUT", /^\/api\/items\/(\d+)\/contribution$/, chipIn, "member"],
+  ["DELETE", /^\/api\/items\/(\d+)\/contribution$/, pullOut, "member"],
+  ["PUT", /^\/api\/pools\/(\d+)\/total$/, setPoolTotal, "member"],
+  ["POST", /^\/api\/pools\/(\d+)\/orderer$/, takeOverOrder, "member"],
+  ["POST", /^\/api\/pools\/(\d+)\/ordered$/, markOrdered, "member"],
+  ["POST", /^\/api\/pools\/(\d+)\/not-ordered$/, undoOrdered, "member"],
+  ["PUT", /^\/api\/pools\/(\d+)\/paid\/(\d+)$/, setPaidBack, "member"],
   ["GET", /^\/api\/items\/(\d+)\/bought$/, checkBought, "member"],
   ["GET", /^\/api\/gifts$/, getGifts, "member"],
   ["POST", /^\/api\/gifts$/, addSurprise, "member"],
@@ -256,6 +263,10 @@ const reservationsChanged = (db, ownerId) =>
   announce(ownerId, (member) => member.id !== ownerId && canSee(db, member, ownerId));
 // Something only the giver sees, for their other open pages.
 const giverChanged = (me, ownerId) => announce(ownerId, (member) => member.id === me.id);
+
+// A shared gift, which its contributors hear about even if they no longer see the list.
+const poolChanged = (db, pool, ownerId) =>
+  announce(ownerId, (member) => member.id !== ownerId && (canSee(db, member, ownerId) || !!myShare(db, pool.id, member.id)));
 
 // ---------------------------------------------------------------- accounts
 
@@ -461,10 +472,14 @@ function removeMember({ db, me, id }) {
   // given become available again (see the ON DELETE rules in db.js).
   const freed = db.all(
     `SELECT DISTINCT i.owner_id AS id FROM reservations r JOIN items i ON i.id = r.item_id
-     WHERE r.member_id = ? AND r.given_at IS NULL AND i.surprise = 0`,
+     WHERE r.member_id = ?1 AND r.given_at IS NULL AND i.surprise = 0
+     UNION
+     SELECT i.owner_id FROM contributions c JOIN pools p ON p.id = c.pool_id JOIN items i ON i.id = p.item_id
+     WHERE c.member_id = ?1`,
     id,
   );
   db.transaction(() => {
+    leavePools(db, id);
     db.run(
       `DELETE FROM items WHERE surprise = 1 AND id IN (SELECT item_id FROM reservations WHERE member_id = ? AND given_at IS NULL)`,
       id,
@@ -479,9 +494,12 @@ function removeMember({ db, me, id }) {
 // ---------------------------------------------------------------- wishlists
 
 // How many of an item have been given, and how many are reserved but not given.
+// One that people are still chipping in for counts as reserved.
 const COUNTS = `
   (SELECT COALESCE(SUM(count), 0) FROM reservations WHERE item_id = i.id AND given_at IS NOT NULL) AS given,
-  (SELECT COALESCE(SUM(count), 0) FROM reservations WHERE item_id = i.id AND given_at IS NULL) AS reserved`;
+  (SELECT COALESCE(SUM(count), 0) FROM reservations WHERE item_id = i.id AND given_at IS NULL)
+    + (SELECT COUNT(*) FROM pools WHERE item_id = i.id AND reservation_id IS NULL) AS reserved,
+  (SELECT COUNT(*) FROM pools WHERE item_id = i.id AND reservation_id IS NULL) AS collecting`;
 const getItem = (db, id) => db.get(`SELECT i.*, ${COUNTS} FROM items i WHERE id = ?`, id);
 
 function getFamily({ db, me }) {
@@ -492,7 +510,7 @@ function getFamily({ db, me }) {
     me.id,
   );
   const results = db.all(
-    `SELECT m.*, COUNT(i.id) AS wishes, COUNT(CASE WHEN i.quantity > i.given + i.reserved THEN 1 END) AS available
+    `SELECT m.*, COUNT(i.id) AS wishes, COUNT(CASE WHEN i.quantity > i.given + i.reserved OR i.collecting THEN 1 END) AS available
      FROM members m
      LEFT JOIN (SELECT i.*, ${COUNTS} FROM items i) i
        ON i.owner_id = m.id AND i.deleted_at IS NULL AND i.surprise = 0 AND i.quantity > i.given
@@ -528,19 +546,24 @@ function getMember({ db, me, id }) {
     ? []
     : db.all(
         `SELECT r.* FROM reservations r JOIN items i ON i.id = r.item_id
-         WHERE r.member_id = ? AND i.owner_id = ? AND r.given_at IS NULL`,
+         WHERE r.member_id = ? AND i.owner_id = ? AND r.given_at IS NULL AND ${NOT_SHARED}`,
         me.id, id,
       );
+  const pools = own ? [] : db.all(`${ACTIVE_POOLS} AND p.item_id IN (SELECT id FROM items WHERE owner_id = ?)`, id);
   // Never sent to the list's owner. Others learn how many are taken, but not
   // who took them.
   const reservationInfo = (i) => {
     const held = mine.filter((r) => r.item_id === i.id);
     const left = Math.max(0, i.quantity - i.given - i.reserved);
+    const active = pools.find((p) => p.item_id === i.id);
+    const pool = active ? describePool(db, me, active) : null;
     return {
+      pool,
+      canChipIn: pool ? pool.left > 0 : !!i.split && left > 0 && i.quantity - i.given === 1,
       left,
       mine: held.reduce((sum, r) => sum + r.count, 0),
       canRelease: held.some((r) => r.delivered_at === null),
-      status: held.length ? "mine" : left ? "open" : "taken",
+      status: held.length || pool?.mine ? "mine" : left || pool?.left ? "open" : "taken",
     };
   };
   return {
@@ -554,6 +577,8 @@ function getMember({ db, me, id }) {
         photo: photoAddress(i),
         wanted: Math.max(0, i.quantity - i.given),
         given: i.given,
+        price: i.price,
+        split: !!i.split,
         ...(!own && reservationInfo(i)),
       })),
     },
@@ -638,7 +663,11 @@ function savePhoto(db, itemId, photo) {
 // Follows the same rules as the lists: whoever can see the item can see its photo.
 function getPhoto({ db, me, id }) {
   const item = getItem(db, id);
-  const mine = item && db.get(`SELECT 1 FROM reservations WHERE item_id = ? AND member_id = ?`, id, me.id);
+  const mine = item && db.get(
+    `SELECT 1 FROM reservations WHERE item_id = ?1 AND member_id = ?2
+     UNION SELECT 1 FROM contributions c JOIN pools p ON p.id = c.pool_id WHERE p.item_id = ?1 AND c.member_id = ?2`,
+    id, me.id,
+  );
   const listed = item && item.deleted_at === null && (!item.surprise || item.given) && canSee(db, me, item.owner_id);
   const photo = (mine || listed) && db.get(`SELECT type, data FROM photos WHERE item_id = ?`, id);
   return photo ? { photo } : fail(404, "No photo.");
@@ -652,14 +681,31 @@ function readCount(value, label = "Quantity") {
   return count;
 }
 
+// Dollars as typed, turned into cents. Returns null if it was left empty.
+function readMoney(value, label) {
+  const typed = String(value ?? "").replace(/[$,\s]/g, "");
+  if (!typed) return null;
+  if (!/^(\d{1,6}(\.\d{0,2})?|\.\d{1,2})$/.test(typed) || !Number(typed)) fail(400, `${label} needs to be an amount like 25 or 19.99.`);
+  return Math.round(Number(typed) * 100);
+}
+const dollars = (cents) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 ? 2 : 0 })}`;
+
+function checkSplit({ split, price, wanted }) {
+  if (split && price === null) fail(400, "Add a price, so people know how much to chip in.");
+  if (split && wanted > 1) fail(400, "People can only chip in when the quantity is 1.");
+}
+
 function addItem({ db, body, me }) {
   const item = readItem(body);
   const quantity = readCount(body.quantity) ?? 1;
+  const price = readMoney(body.price, "Price");
+  const split = body.split === true;
+  checkSplit({ split, price, wanted: quantity });
   const photo = readPhoto(body.photo);
   const result = db.transaction(() => {
     const { id } = db.get(
-      `INSERT INTO items (owner_id, name, description, link, quantity) VALUES (?, ?, ?, ?, ?) RETURNING id`,
-      me.id, ...item, quantity,
+      `INSERT INTO items (owner_id, name, description, link, quantity, price, split) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      me.id, ...item, quantity, price, Number(split),
     );
     savePhoto(db, id, photo);
     return { body: { id } };
@@ -677,7 +723,8 @@ const ownWish = (db, me, id) => {
 
 // Editing answers the same way whether or not the item is reserved or
 // delivered, so the owner can't find out by trying. That includes lowering the
-// quantity below what's reserved: the givers see a note about it instead.
+// quantity below what's reserved, or changing the price while people are
+// chipping in: the givers see a note about it instead.
 function editItem({ db, body, me, id }) {
   const values = readItem(body);
   const wanted = readCount(body.quantity);
@@ -686,7 +733,13 @@ function editItem({ db, body, me, id }) {
     const item = ownWish(db, me, id);
     // The owner edits how many they still want, on top of any already given.
     const quantity = wanted === null ? item.quantity : wanted + item.given;
-    db.run(`UPDATE items SET name = ?, description = ?, link = ?, quantity = ? WHERE id = ?`, ...values, quantity, id);
+    const price = body.price === undefined ? item.price : readMoney(body.price, "Price");
+    const split = body.split === undefined ? !!item.split : body.split === true;
+    checkSplit({ split, price, wanted: quantity - item.given });
+    db.run(
+      `UPDATE items SET name = ?, description = ?, link = ?, quantity = ?, price = ?, split = ? WHERE id = ?`,
+      ...values, quantity, price, Number(split), id,
+    );
     savePhoto(db, id, photo);
     return {};
   });
@@ -695,10 +748,15 @@ function editItem({ db, body, me, id }) {
 }
 
 // Asked when an owner is about to remove an item. This is the only way they can
-// learn that someone bought it, and only once it has been delivered to the giver.
+// learn that someone bought it, and only once it has been delivered to the giver
+// or ordered with money from several people.
 function checkBought({ db, me, id }) {
   ownWish(db, me, id);
-  const bought = db.get(`SELECT 1 FROM reservations WHERE item_id = ? AND delivered_at IS NOT NULL AND given_at IS NULL`, id);
+  const bought = db.get(
+    `SELECT 1 FROM reservations r LEFT JOIN pools p ON p.reservation_id = r.id
+     WHERE r.item_id = ? AND r.given_at IS NULL AND (r.delivered_at IS NOT NULL OR p.ordered_at IS NOT NULL)`,
+    id,
+  );
   return { body: { bought: !!bought } };
 }
 
@@ -716,13 +774,19 @@ function removeItem({ db, me, id }) {
 
 // ---------------------------------------------------------------- reservations
 
+// The item, if this person could give it.
+function giveableItem(db, me, id) {
+  const item = getItem(db, id);
+  if (!item || item.surprise || item.deleted_at !== null || !canSee(db, me, item.owner_id)) fail(404, "That item was just taken off the list.");
+  if (item.owner_id === me.id) fail(400, "You can't reserve something from your own list.");
+  return item;
+}
+
 function reserveItem({ db, body, me, id }) {
   const count = readCount(body.count, "How many") ?? 1;
   // Checked and saved in one transaction, so two people can't both get the last one.
   const result = db.transaction(() => {
-    const item = getItem(db, id);
-    if (!item || item.surprise || item.deleted_at !== null || !canSee(db, me, item.owner_id)) fail(404, "That item was just taken off the list.");
-    if (item.owner_id === me.id) fail(400, "You can't reserve something from your own list.");
+    const item = giveableItem(db, me, id);
     const left = item.quantity - item.given - item.reserved;
     if (left <= 0) fail(409, "Someone else just reserved this one.");
     if (count > left) fail(409, `Only ${left} left to reserve.`);
@@ -733,25 +797,29 @@ function reserveItem({ db, body, me, id }) {
   return result;
 }
 
+// Shared gifts are let go by pulling out of them instead.
+const NOT_SHARED = `NOT EXISTS (SELECT 1 FROM pools WHERE reservation_id = r.id)`;
 const NOT_RESERVED = "That gift isn't on your reserved list any more.";
 // Runs a change to one of the giver's own reservations, then tells open pages about it.
 function changeOwnReservation({ db, me, id }, tell, sql, ...values) {
+  const pool = db.get(`SELECT * FROM pools WHERE reservation_id = ?`, id);
   const item = db.get(`SELECT i.owner_id FROM reservations r JOIN items i ON i.id = r.item_id WHERE r.id = ? AND r.member_id = ?`, id, me.id);
   if (!item || !db.run(sql, ...values, id, me.id)) fail(404, NOT_RESERVED);
   tell(db, item.owner_id);
+  if (pool) poolChanged(db, pool, item.owner_id);
   return {};
 }
 
 // From the person's page: lets go of everything of this item that isn't ready to give yet.
 function releaseItem({ db, me, id }) {
-  if (!db.run(`DELETE FROM reservations WHERE item_id = ? AND member_id = ? AND delivered_at IS NULL`, id, me.id)) fail(404, NOT_RESERVED);
+  if (!db.run(`DELETE FROM reservations AS r WHERE item_id = ? AND member_id = ? AND delivered_at IS NULL AND ${NOT_SHARED}`, id, me.id)) fail(404, NOT_RESERVED);
   reservationsChanged(db, getItem(db, id).owner_id);
   return {};
 }
 
 // A gift moves from reserved, to delivered to the giver, to given.
 function releaseGift({ db, me, id }) {
-  return changeOwnReservation({ db, me, id }, reservationsChanged, `DELETE FROM reservations WHERE id = ? AND member_id = ? AND delivered_at IS NULL`);
+  return changeOwnReservation({ db, me, id }, reservationsChanged, `DELETE FROM reservations AS r WHERE id = ? AND member_id = ? AND delivered_at IS NULL AND ${NOT_SHARED}`);
 }
 function readOccasion(body) {
   const occasion = body.occasion ?? "";
@@ -798,6 +866,188 @@ function undoGiven({ db, me, id }) {
     `UPDATE reservations SET given_at = NULL WHERE id = ? AND member_id = ? AND given_at IS NOT NULL`,
   );
 }
+
+// ---------------------------------------------------------------- chipping in
+
+// A pool collects promises, not money. Once it's full, whoever put in the most
+// is picked to order the gift, and gets a reservation for it. The others then
+// pay them back on their own, and the orderer checks them off here.
+const ACTIVE_POOLS = `
+  SELECT p.*, r.member_id AS orderer_id, r.delivered_at, r.given_at
+  FROM pools p LEFT JOIN reservations r ON r.id = p.reservation_id
+  WHERE r.given_at IS NULL`;
+const contributionsTo = (db, poolId) =>
+  db.all(
+    `SELECT c.*, m.name FROM contributions c LEFT JOIN members m ON m.id = c.member_id
+     WHERE c.pool_id = ? ORDER BY c.amount DESC, c.id`,
+    poolId,
+  );
+const myShare = (db, poolId, memberId) => db.get(`SELECT * FROM contributions WHERE pool_id = ? AND member_id = ?`, poolId, memberId);
+const sum = (shares) => shares.reduce((total, c) => total + c.amount, 0);
+// Once money has been spent or paid back, who owes what stays put.
+const isLocked = (pool, shares) => !!(pool.ordered_at || pool.delivered_at || shares.some((c) => c.paid_at));
+
+// Everyone who can reserve sees how far along it is. Only the people chipping
+// in see each other, since they need to know who to pay.
+function describePool(db, me, pool) {
+  const shares = contributionsTo(db, pool.id);
+  const mine = shares.find((c) => c.member_id === me.id);
+  const raised = sum(shares);
+  return {
+    id: pool.id,
+    total: pool.total,
+    raised,
+    left: pool.total - raised,
+    mine: mine?.amount ?? 0,
+    ...(mine && {
+      ordered: !!pool.ordered_at,
+      locked: isLocked(pool, shares),
+      orderer: pool.reservation_id
+        ? { me: pool.orderer_id === me.id, name: shares.find((c) => c.member_id !== null && c.member_id === pool.orderer_id)?.name ?? "Someone who left" }
+        : null,
+      people: shares.map((c) => ({
+        id: c.member_id, name: c.name ?? "Someone who left", amount: c.amount, paid: !!c.paid_at,
+        me: c.member_id === me.id, ordering: c.member_id !== null && c.member_id === pool.orderer_id,
+      })),
+    }),
+  };
+}
+
+// Brings a pool in line with what's been promised, after any change to that.
+function settlePool(db, id) {
+  const pool = db.get(`SELECT * FROM pools WHERE id = ?`, id);
+  const shares = contributionsTo(db, id);
+  const full = sum(shares) >= pool.total;
+  if ((!full || !shares.length) && pool.reservation_id) {
+    db.run(`DELETE FROM reservations WHERE id = ?`, pool.reservation_id);
+    db.run(`UPDATE pools SET reservation_id = NULL, ordered_at = NULL WHERE id = ?`, id);
+  }
+  if (!shares.length) db.run(`DELETE FROM pools WHERE id = ?`, id);
+  else if (full && !pool.reservation_id) {
+    const orderer = shares.find((c) => c.member_id !== null);
+    if (!orderer) return void db.run(`DELETE FROM pools WHERE id = ?`, id);
+    const reservation = db.get(`INSERT INTO reservations (item_id, member_id) VALUES (?, ?) RETURNING id`, pool.item_id, orderer.member_id);
+    db.run(`UPDATE pools SET reservation_id = ? WHERE id = ?`, reservation.id, id);
+  }
+}
+
+// When someone's account is removed, their promise goes too, unless the gift
+// was already ordered by someone else. If they were ordering, it opens up again.
+function leavePools(db, memberId) {
+  const pools = db.all(`${ACTIVE_POOLS} AND p.id IN (SELECT pool_id FROM contributions WHERE member_id = ?)`, memberId);
+  for (const pool of pools) {
+    const ordering = pool.orderer_id === memberId;
+    if (!ordering && isLocked(pool, contributionsTo(db, pool.id))) continue;
+    if (ordering) db.run(`UPDATE contributions SET paid_at = NULL WHERE pool_id = ?`, pool.id);
+    db.run(`DELETE FROM contributions WHERE pool_id = ? AND member_id = ?`, pool.id, memberId);
+    settlePool(db, pool.id);
+  }
+}
+
+const LOCKED = "This gift was already ordered or paid for, so the amounts can't change.";
+
+function chipIn({ db, body, me, id }) {
+  const amount = readMoney(body.amount, "The amount") ?? fail(400, "Enter how much you'd like to chip in.");
+  const { pool, item } = db.transaction(() => {
+    const item = giveableItem(db, me, id);
+    let pool = db.get(`${ACTIVE_POOLS} AND p.item_id = ?`, id);
+    if (!pool) {
+      if (item.quantity - item.given - item.reserved <= 0) fail(409, "Someone else just reserved this one.");
+      if (!item.split || item.quantity - item.given !== 1) fail(409, "This item isn't set up for chipping in any more.");
+      // The total stays what it was when people started, even if the list changes.
+      pool = db.get(`INSERT INTO pools (item_id, total) VALUES (?, ?) RETURNING *`, id, item.price);
+    }
+    const shares = contributionsTo(db, pool.id);
+    if (isLocked(pool, shares)) fail(409, LOCKED);
+    const left = pool.total - sum(shares.filter((c) => c.member_id !== me.id));
+    if (left <= 0) fail(409, "The full amount was just covered.");
+    if (amount > left) fail(409, `Only ${dollars(left)} is left to cover.`);
+    db.run(
+      `INSERT INTO contributions (pool_id, member_id, amount) VALUES (?, ?, ?)
+       ON CONFLICT (pool_id, member_id) DO UPDATE SET amount = excluded.amount`,
+      pool.id, me.id, amount,
+    );
+    settlePool(db, pool.id);
+    return { pool, item };
+  });
+  poolChanged(db, pool, item.owner_id);
+  const { reservation_id: full } = db.get(`SELECT reservation_id FROM pools WHERE id = ?`, pool.id);
+  return { body: { full: full !== null } };
+}
+
+// Finds a shared gift this person is part of, and that isn't given yet.
+function ownPool(db, me, id) {
+  const pool = db.get(`${ACTIVE_POOLS} AND p.id = ?`, id);
+  if (!pool || !myShare(db, id, me.id)) fail(404, "You're not chipping in for that gift any more.");
+  return { ...pool, shares: contributionsTo(db, id), ownerId: getItem(db, pool.item_id).owner_id };
+}
+// Runs a change to one, then tells open pages about it.
+function changePool({ db, me, id }, change) {
+  const pool = db.transaction(() => {
+    const pool = ownPool(db, me, id);
+    change(pool);
+    return pool;
+  });
+  poolChanged(db, pool, pool.ownerId);
+  return {};
+}
+const onlyOrderer = (pool, me) => pool.orderer_id === me.id || fail(409, "Someone else is ordering this gift.");
+
+function pullOut({ db, me, id }) {
+  const pool = db.get(`${ACTIVE_POOLS} AND p.item_id = ? AND p.id IN (SELECT pool_id FROM contributions WHERE member_id = ?)`, id, me.id);
+  return changePool({ db, me, id: pool?.id ?? 0 }, ({ id: poolId, shares, ...rest }) => {
+    if (isLocked(rest, shares)) fail(409, LOCKED);
+    db.run(`DELETE FROM contributions WHERE pool_id = ? AND member_id = ?`, poolId, me.id);
+    settlePool(db, poolId);
+  });
+}
+
+// For when the price changed, or tax and shipping need covering.
+function setPoolTotal({ db, body, me, id }) {
+  const total = readMoney(body.total, "The total") ?? fail(400, "Enter the total.");
+  return changePool({ db, me, id }, (pool) => {
+    if (isLocked(pool, pool.shares)) fail(409, LOCKED);
+    if (total < sum(pool.shares)) fail(400, `People already chipped in ${dollars(sum(pool.shares))}, so the total can't be less.`);
+    db.run(`UPDATE pools SET total = ? WHERE id = ?`, total, id);
+    settlePool(db, id);
+  });
+}
+
+function takeOverOrder({ db, me, id }) {
+  return changePool({ db, me, id }, (pool) => {
+    if (!pool.reservation_id) fail(409, "The full amount isn't covered any more.");
+    if (isLocked(pool, pool.shares)) fail(409, "The gift was already ordered or paid for.");
+    db.run(`UPDATE reservations SET member_id = ? WHERE id = ?`, me.id, pool.reservation_id);
+  });
+}
+function markOrdered({ db, me, id }) {
+  return changePool({ db, me, id }, (pool) => {
+    onlyOrderer(pool, me);
+    db.run(`UPDATE pools SET ordered_at = ? WHERE id = ?`, Date.now(), id);
+  });
+}
+function undoOrdered({ db, me, id }) {
+  return changePool({ db, me, id }, (pool) => {
+    onlyOrderer(pool, me);
+    db.run(`UPDATE pools SET ordered_at = NULL WHERE id = ?`, id);
+  });
+}
+
+// Works after the gift is given too, since people often pay later.
+function setPaidBack({ db, body, me, id, otherId }) {
+  const pool = db.get(
+    `SELECT p.*, i.owner_id FROM pools p JOIN reservations r ON r.id = p.reservation_id JOIN items i ON i.id = p.item_id
+     WHERE p.id = ? AND r.member_id = ?`,
+    id, me.id,
+  );
+  if (!pool || otherId === me.id) fail(404, "Only the person ordering the gift can check that off.");
+  const paidAt = body.paid === true ? Date.now() : null;
+  if (!db.run(`UPDATE contributions SET paid_at = ? WHERE pool_id = ? AND member_id = ?`, paidAt, id, otherId)) fail(404, "They're not chipping in any more.");
+  poolChanged(db, pool, pool.owner_id);
+  return {};
+}
+
+// ---------------------------------------------------------------- gifts
 
 // Gifts that aren't from the person's list. They start out ready to give.
 function readRecipient(db, me, ownerId) {
@@ -851,9 +1101,16 @@ function removeSurprise({ db, me, id }) {
 function getGifts({ db, me }) {
   const results = db.all(
     `SELECT i.*, ${COUNTS}, ${PHOTO_VERSION}, m.name AS owner_name, m.birth_month, m.birth_day, m.paper,
-       r.id AS gift_id, r.count, r.occasion, r.delivered_at, r.given_at
-     FROM reservations r JOIN items i ON i.id = r.item_id JOIN members m ON m.id = i.owner_id
-     WHERE r.member_id = ? ORDER BY r.given_at DESC, r.id DESC`,
+       g.*
+     FROM (
+       SELECT r.id AS gift_id, r.item_id, r.count, r.occasion, r.delivered_at, r.given_at, NULL AS pool_id
+       FROM reservations r WHERE r.member_id = ?1 AND ${NOT_SHARED}
+       UNION ALL
+       SELECT r.id, p.item_id, 1, COALESCE(r.occasion, ''), r.delivered_at, r.given_at, p.id
+       FROM contributions c JOIN pools p ON p.id = c.pool_id LEFT JOIN reservations r ON r.id = p.reservation_id
+       WHERE c.member_id = ?1
+     ) g JOIN items i ON i.id = g.item_id JOIN members m ON m.id = i.owner_id
+     ORDER BY g.given_at DESC, g.gift_id IS NOT NULL, g.gift_id DESC, g.pool_id DESC`,
     me.id,
   );
   return {
@@ -873,6 +1130,13 @@ function getGifts({ db, me }) {
           givenAt: i.given_at,
           occasion: i.occasion,
           surprise: !!i.surprise,
+          price: i.price,
+          // Set for gifts people are chipping in for together.
+          pool: i.pool_id && describePool(db, me, db.get(
+            `SELECT p.*, r.member_id AS orderer_id, r.delivered_at FROM pools p
+             LEFT JOIN reservations r ON r.id = p.reservation_id WHERE p.id = ?`,
+            i.pool_id,
+          )),
           removed: i.deleted_at !== null || wanted === 0,
           // The owner lowered the quantity after these were reserved.
           tooMany: i.reserved > wanted ? { wanted, reserved: i.reserved } : null,
