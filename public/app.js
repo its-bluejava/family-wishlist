@@ -1,8 +1,8 @@
 import { api } from "./api.js";
-import { MONTHS, nextBirthday, birthdayDate, birthdayCountdown } from "./dates.js";
+import { MONTHS, nextBirthday, birthdayDate, birthdayCountdown, christmasSeasonStart } from "./dates.js";
 import { GUIDE } from "./guide.js";
 
-const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves"];
+const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves", "sharks"];
 const main = document.getElementById("main");
 const header = document.getElementById("top");
 let me = null;
@@ -80,7 +80,7 @@ function openDialog(title, build) {
   dialog.showModal();
 }
 
-function confirmDialog({ title, body, confirm, danger, run }) {
+function confirmDialog({ title, body, confirm, cancel = "Cancel", danger, run }) {
   openDialog(title, (close) => {
     const button = h("button", { class: danger ? "danger" : "primary", type: "button" }, confirm);
     button.addEventListener("click", async () => {
@@ -88,7 +88,7 @@ function confirmDialog({ title, body, confirm, danger, run }) {
       close();
       await attempt(run);
     });
-    return [h("p", {}, body), h("div", { class: "actions" }, button, h("button", { type: "button", onclick: close }, "Cancel"))];
+    return [h("p", {}, body), h("div", { class: "actions" }, button, h("button", { type: "button", onclick: close }, cancel))];
   });
 }
 
@@ -331,19 +331,23 @@ async function resetPage() {
 
 // ---------------------------------------------------------------- family
 
+function familySwitch(families, view) {
+  const show = (familyId) => () => attempt(async () => { await api("PUT", "me/view", { familyId }); await refresh(); });
+  return families.length > 1 &&
+    h("div", { class: "switch", role: "group", "aria-label": "Show" },
+      [{ id: null, name: "Everyone" }, ...families].map((f) =>
+        h("button", { type: "button", "aria-pressed": String(f.id === view), onclick: show(f.id) }, f.name)));
+}
+
 async function familyPage() {
   const { families, view, members } = await api("GET", "family");
-  const show = (familyId) => () => attempt(async () => { await api("PUT", "me/view", { familyId }); await refresh(); });
   const daysAway = (m) => nextBirthday(m)?.days ?? Infinity;
   members.sort((a, b) => daysAway(a) - daysAway(b) || a.name.localeCompare(b.name));
 
   return ["Family", [
     h("h1", {}, "Family"),
     h("p", { class: "lead" }, "Next birthday first."),
-    families.length > 1 &&
-      h("div", { class: "switch", role: "group", "aria-label": "Show" },
-        [{ id: null, name: "Everyone" }, ...families].map((f) =>
-          h("button", { type: "button", "aria-pressed": String(f.id === view), onclick: show(f.id) }, f.name))),
+    familySwitch(families, view),
     h("ul", { class: "gifts" }, members.map((m) => {
       const own = m.id === me.id;
       return h("li", {},
@@ -384,8 +388,8 @@ function sizeList(sizes) {
 async function memberPage(id) {
   if (Number(id) === me.id) return myListPage();
   const { member, items } = await api("GET", `members/${id}`);
-  const wishes = items.filter((i) => !i.received);
-  const received = items.filter((i) => i.received);
+  const wishes = items.filter((i) => !i.given);
+  const given = items.filter((i) => i.given);
 
   const act = (item, action, done) => () =>
     attempt(async () => {
@@ -418,13 +422,13 @@ async function memberPage(id) {
         : h("p", { class: "quiet" }, `${member.name} hasn't added anything yet.`),
       wishes.length > 0 && h("p", { class: "hint" }, `${member.name} can't see what's reserved.`),
     ),
-    receivedList(received),
+    givenList(given),
   ]];
 }
 
-const receivedList = (items) =>
+const givenList = (items) =>
   items.length > 0 &&
-  h("details", {}, h("summary", {}, `Already delivered (${items.length})`), h("ul", { class: "plain" }, items.map((i) => h("li", {}, i.name))));
+  h("details", {}, h("summary", {}, `Already given (${items.length})`), h("ul", { class: "plain" }, items.map((i) => h("li", {}, i.name))));
 
 // ---------------------------------------------------------------- my list
 
@@ -450,12 +454,16 @@ function itemDialog(item) {
 
 async function myListPage() {
   const { items } = await api("GET", `members/${me.id}`);
-  const wishes = items.filter((i) => !i.received);
-  const remove = (item) =>
+  const wishes = items.filter((i) => !i.given);
+  const remove = (item) => attempt(async () => {
+    const { bought } = await api("GET", `items/${item.id}/bought`);
     confirmDialog({
-      title: "Remove this item?",
-      body: `“${item.name}” will come off your list. Someone may already have it for you, since reservations are kept secret.`,
-      confirm: "Remove",
+      title: bought ? "Someone already bought this for you" : "Remove this item?",
+      body: bought
+        ? `“${item.name}” is waiting to be given to you. It's best to leave it on your list and act surprised.`
+        : `“${item.name}” will come off your list. Someone may have reserved it for you.`,
+      confirm: bought ? "Remove anyway" : "Remove",
+      cancel: bought ? "Keep on my list" : "Cancel",
       danger: true,
       run: async () => {
         await api("DELETE", `items/${item.id}`);
@@ -463,6 +471,7 @@ async function myListPage() {
         toast("Removed from your list.");
       },
     });
+  });
 
   return ["My list", [
     h("div", { class: "title-row" }, h("h1", {}, "My list"), h("button", { class: "primary", onclick: () => itemDialog() }, "Add item")),
@@ -476,61 +485,149 @@ async function myListPage() {
           )))
       : h("div", { class: "empty" }, h("p", {}, "Your list is empty. Add something you'd love, from any store or none at all.")),
     wishes.length > 0 && h("p", { class: "hint" }, "The family can reserve things from your list. You won't see which, so it stays a surprise."),
-    receivedList(items.filter((i) => i.received)),
+    givenList(items.filter((i) => i.given)),
   ]];
 }
 
 // ---------------------------------------------------------------- gifts I'm giving
 
+const GIFT_TABS = ["reserved", "delivered", "christmas"];
+
 async function giftsPage() {
-  const { gifts } = await api("GET", "gifts");
-  const pending = gifts.filter((g) => !g.received);
-  const given = gifts.filter((g) => g.received);
-
-  const post = (gift, action) => api("POST", `items/${gift.id}/${action}`);
-  const received = (gift) =>
-    confirmDialog({
-      title: `Did you give it to ${gift.owner.name}?`,
-      body: `“${gift.name}” will move to the delivered section of ${gift.owner.name}'s list, where they can see it.`,
-      confirm: "Yes, delivered",
-      run: async () => {
-        await post(gift, "received");
-        await refresh();
-        toast("Marked as delivered.", {
-          label: "Undo",
-          run: () => attempt(async () => { await post(gift, "not-received"); await refresh(); }),
-        });
-      },
-    });
-  const release = (gift) => () =>
-    attempt(async () => { await post(gift, "release"); await refresh(); toast("No longer reserved."); });
-
-  // One group per person, next birthday first.
-  const people = [...new Map(pending.map((g) => [g.owner.id, g.owner])).values()].sort(
-    (a, b) => (nextBirthday(a)?.days ?? Infinity) - (nextBirthday(b)?.days ?? Infinity) || a.name.localeCompare(b.name),
-  );
+  const { gifts, occasions } = await api("GET", "gifts");
+  const given = gifts.filter((g) => g.givenAt);
+  const delivered = gifts.filter((g) => g.delivered && !g.givenAt);
+  const reserved = gifts.filter((g) => !g.delivered);
+  // The tab is in the address, so going back and refreshing keep it.
+  const tab = GIFT_TABS.find((t) => location.hash === `#${t}`) ?? "reserved";
+  const tabLink = (id, label) => h("a", { href: `/gifts#${id}`, "aria-current": tab === id ? "page" : null }, label);
+  const build = {
+    reserved: () => reservedTab(reserved, occasions),
+    delivered: () => deliveredTab(delivered, given, occasions),
+    christmas: () => christmasTab(gifts),
+  };
 
   return ["Gifts to give", [
     h("h1", {}, "Gifts to give"),
     h("p", { class: "lead" }, "Only you can see this page."),
-    !pending.length && h("div", { class: "empty" }, h("p", {}, "You haven't reserved anything. ", h("a", { href: "/" }, "Pick someone"), " and look through their list.")),
-    ...people.map((person) =>
-      h("section", {},
-        h("h2", { class: "person" }, h("span", { class: `swatch paper-${person.paper}` }), person.visible ? h("a", { href: `/family/${person.id}` }, person.name) : person.name,
-          person.birthMonth && h("small", {}, `${birthdayDate(person)} · ${birthdayCountdown(person).toLowerCase()}`)),
-        h("ul", { class: "items" }, pending.filter((g) => g.owner.id === person.id).map((gift) =>
-          h("li", { class: "item" },
-            h("div", { class: "item-text" }, ...itemText(gift).childNodes,
-              gift.removed && h("p", { class: "notice" }, `${person.name} has since taken this off their list.`)),
-            h("div", { class: "item-actions" },
-              h("button", { class: "primary", onclick: () => received(gift), "aria-label": `Mark ${gift.name} as delivered` }, "Delivered"),
-              h("button", { onclick: release(gift), "aria-label": `Un-reserve ${gift.name}` }, "Un-reserve")),
-          ))),
-      )),
+    h("nav", { class: "switch tabs", "aria-label": "Gifts to give" },
+      tabLink("reserved", `Reserved (${reserved.length})`),
+      tabLink("delivered", `Delivered (${delivered.length})`),
+      tabLink("christmas", "Christmas")),
+    ...(await build[tab]()),
+  ]];
+}
+
+// Changes a gift, then offers to undo it if there's a way back.
+const changeGift = (gift, action, message, { body, undo } = {}) =>
+  attempt(async () => {
+    await api("POST", `items/${gift.id}/${action}`, body);
+    await refresh();
+    toast(message, undo && { label: "Undo", run: () => changeGift(gift, undo, "Undone.") });
+  });
+
+function occasionSelect(occasions, value, props) {
+  const select = h("select", { name: "occasion", ...props },
+    h("option", { value: "" }, "No occasion"),
+    occasions.map((o) => h("option", { value: o }, o)));
+  select.value = value;
+  return select;
+}
+
+// One group per person, next birthday first.
+function giftsByPerson(gifts, actions) {
+  const people = [...new Map(gifts.map((g) => [g.owner.id, g.owner])).values()].sort(
+    (a, b) => (nextBirthday(a)?.days ?? Infinity) - (nextBirthday(b)?.days ?? Infinity) || a.name.localeCompare(b.name),
+  );
+  return people.map((person) =>
+    h("section", {},
+      h("h2", { class: "person" }, h("span", { class: `swatch paper-${person.paper}` }),
+        person.visible ? h("a", { href: `/family/${person.id}` }, person.name) : person.name,
+        person.birthMonth && h("small", {}, `${birthdayDate(person)} · ${birthdayCountdown(person).toLowerCase()}`)),
+      h("ul", { class: "items" }, gifts.filter((g) => g.owner.id === person.id).map((gift) =>
+        h("li", { class: "item" },
+          h("div", { class: "item-text" }, ...itemText(gift).childNodes,
+            gift.removed && h("p", { class: "notice" }, `${person.name} has since taken this off their list.`)),
+          h("div", { class: "item-actions" }, actions(gift)),
+        ))),
+    ));
+}
+
+function reservedTab(gifts, occasions) {
+  const deliver = (gift) =>
+    openDialog("Has it been delivered to you?", (close) =>
+      form(
+        {
+          submit: "Yes, I have it",
+          cancel: close,
+          onsubmit: ({ occasion }) => {
+            close();
+            return changeGift(gift, "delivered", "Moved to Delivered.", { body: { occasion }, undo: "not-delivered" });
+          },
+        },
+        h("p", {}, `“${gift.name}” moves to your Delivered tab until you give it to ${gift.owner.name}.`),
+        field("What's it for?", occasionSelect(occasions, ""), "You can change this later."),
+      ),
+    );
+  if (!gifts.length) {
+    return [h("div", { class: "empty" }, h("p", {}, "Nothing reserved right now. ", h("a", { href: "/" }, "Pick someone"), " and look through their list."))];
+  }
+  return giftsByPerson(gifts, (gift) => [
+    h("button", { class: "primary", onclick: () => deliver(gift), "aria-label": `Mark ${gift.name} as delivered` }, "Delivered"),
+    h("button", { onclick: () => changeGift(gift, "release", "No longer reserved."), "aria-label": `Un-reserve ${gift.name}` }, "Un-reserve"),
+  ]);
+}
+
+function deliveredTab(gifts, given, occasions) {
+  const give = (gift) =>
+    confirmDialog({
+      title: `Has ${gift.owner.name} been given it?`,
+      body: `“${gift.name}” comes off ${gift.owner.name}'s wishlist and shows there as given, so wait until they've opened it.`,
+      confirm: "Yes, given",
+      run: () => changeGift(gift, "given", "Marked as given.", { undo: "not-given" }),
+    });
+  const label = (gift) => (event) =>
+    attempt(async () => {
+      const occasion = event.target.value;
+      await api("PUT", `items/${gift.id}/occasion`, { occasion });
+      toast(occasion ? `Labeled for ${occasion}.` : "Label removed.");
+    });
+  return [
+    ...(gifts.length
+      ? giftsByPerson(gifts, (gift) => [
+          occasionSelect(occasions, gift.occasion, { "aria-label": `Occasion for ${gift.name}`, onchange: label(gift) }),
+          h("button", { class: "primary", onclick: () => give(gift), "aria-label": `Mark ${gift.name} as given` }, "Given"),
+          h("button", { onclick: () => changeGift(gift, "not-delivered", "Moved back to Reserved."), "aria-label": `Move ${gift.name} back to reserved` }, "Move back"),
+        ])
+      : [h("div", { class: "empty" }, h("p", {}, "No gifts on hand. When something you reserved arrives, mark it Delivered and it shows up here."))]),
     given.length > 0 &&
       h("details", {}, h("summary", {}, `Gifts you've given (${given.length})`),
-        h("ul", { class: "plain" }, given.map((g) => h("li", {}, g.name, h("span", { class: "quiet" }, ` for ${g.owner.name}`))))),
-  ]];
+        h("ul", { class: "plain" }, given.map((g) =>
+          h("li", {}, g.name, h("span", { class: "quiet" }, ` for ${g.owner.name}${g.occasion ? `, ${g.occasion}` : ""}`))))),
+  ];
+}
+
+// Checks off everyone you have a delivered Christmas gift for.
+async function christmasTab(gifts) {
+  const { families, view, members } = await api("GET", "family");
+  const start = christmasSeasonStart();
+  const ready = gifts.filter((g) => g.occasion === "Christmas" && g.delivered && (!g.givenAt || g.givenAt >= start));
+  const people = members.filter((m) => m.id !== me.id).map((m) => ({ ...m, gifts: ready.filter((g) => g.owner.id === m.id) }));
+  const done = people.filter((p) => p.gifts.length).length;
+  if (!people.length) return [familySwitch(families, view), h("div", { class: "empty" }, h("p", {}, "Nobody else is here yet."))];
+
+  return [
+    familySwitch(families, view),
+    h("section", {},
+      h("h2", {}, done === people.length ? "Everyone has a gift" : `${done} of ${plural(people.length, "person", "people")} covered`),
+      h("ul", { class: "items checklist" }, people.map((p) =>
+        h("li", { class: `item ${p.gifts.length ? "done" : ""}` },
+          h("span", { class: "tick", role: "img", "aria-label": p.gifts.length ? "Done" : "Not yet" }, p.gifts.length ? "✓" : ""),
+          h("div", { class: "item-text" },
+            h("h3", {}, h("a", { href: `/family/${p.id}` }, p.name)),
+            h("p", { class: "quiet" }, p.gifts.length ? p.gifts.map((g) => g.name).join(", ") : "Nothing yet"))))),
+      h("p", { class: "hint" }, "A name is checked off once a gift for them is delivered and labeled Christmas. The list starts fresh every October 1.")),
+  ];
 }
 
 // ---------------------------------------------------------------- how to

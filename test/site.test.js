@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MIGRATIONS, openDatabase } from "../src/db.js";
-import { nextBirthday } from "../public/dates.js";
+import { christmasSeasonStart, nextBirthday } from "../public/dates.js";
 
 const PORT = 8799;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -111,19 +111,40 @@ test("reservations are private to the reserver and hidden from the owner", async
   assert.equal(seenByCat.status, "taken");
   assert.ok(!JSON.stringify(seenByCat).includes("ben"));
   assert.equal((await people.cat("POST", `items/${kite.id}/release`)).status, 404);
-  assert.equal((await people.cat("POST", `items/${kite.id}/received`)).status, 404);
+  assert.equal((await people.cat("POST", `items/${kite.id}/delivered`)).status, 404);
   assert.equal((await people.cat("GET", "gifts")).body.gifts.length, 0);
   assert.equal((await people.ben("GET", "gifts")).body.gifts[0].name, "Kite");
 });
 
-test("received gifts leave the wishlist, and can be undone", async () => {
+test("a gift goes from reserved to delivered to given, and its owner only notices at the end", async () => {
   const gift = (await people.ben("GET", "gifts")).body.gifts[0];
-  assert.equal((await people.ben("POST", `items/${gift.id}/received`)).status, 200);
-  assert.equal((await listOf("ana", "ana")).find((i) => i.id === gift.id).received, true);
-  assert.equal((await people.cat("POST", `items/${gift.id}/reserve`)).status, 409);
-  await people.ben("POST", `items/${gift.id}/not-received`);
-  assert.equal((await listOf("ana", "ana")).find((i) => i.id === gift.id).received, false);
-  assert.equal((await listOf("cat", "ana")).find((i) => i.id === gift.id).status, "taken");
+  const post = async (who, action, body) => (await people[who]("POST", `items/${gift.id}/${action}`, body)).status;
+  const mine = async () => (await people.ben("GET", "gifts")).body.gifts.find((g) => g.id === gift.id);
+  const views = async () => [(await people.ana("GET", "family")).body, await listOf("ana", "ana"), await listOf("cat", "ana")];
+  const before = await views();
+  const bought = async () => (await people.ana("GET", `items/${gift.id}/bought`)).body.bought;
+
+  assert.equal(await bought(), false); // Only reserved: stays secret even when removing.
+  assert.equal(await post("ben", "given"), 404);
+  assert.equal(await post("ben", "delivered", { occasion: "Nope" }), 400);
+  assert.equal(await post("ben", "delivered", { occasion: "Christmas" }), 200);
+  assert.equal((await mine()).occasion, "Christmas");
+  assert.deepEqual(await views(), before);
+  assert.equal(await bought(), true);
+  assert.equal((await people.cat("GET", `items/${gift.id}/bought`)).status, 404);
+  assert.equal(await post("ben", "release"), 404);
+  assert.equal(await post("cat", "given"), 404);
+
+  assert.equal((await people.ben("PUT", `items/${gift.id}/occasion`, { occasion: "Birthday" })).status, 200);
+  assert.equal((await people.cat("PUT", `items/${gift.id}/occasion`, { occasion: "Christmas" })).status, 404);
+  assert.equal((await mine()).occasion, "Birthday");
+
+  assert.equal(await post("ben", "given"), 200);
+  assert.equal((await listOf("ana", "ana")).find((i) => i.id === gift.id).given, true);
+  assert.equal(await post("cat", "reserve"), 409);
+  assert.equal(await post("ben", "not-given"), 200);
+  assert.equal(await post("ben", "not-delivered"), 200);
+  assert.deepEqual(await views(), before);
 });
 
 test("only owners change their items, and the giver keeps a removed one", async () => {
@@ -217,13 +238,13 @@ test("updating a site from before families keeps everyone together", () => {
   before.exec(`PRAGMA user_version = 1;
     INSERT INTO settings VALUES ('invite', 'oldcode');
     INSERT INTO members (username, name, password_hash, is_admin) VALUES ('a', 'A', 'x:y', 1), ('b', 'B', 'x:y', 0);
-    INSERT INTO items (owner_id, name, reserved_by) VALUES (2, 'Kite', 1);`);
+    INSERT INTO items (owner_id, name, reserved_by, received_at) VALUES (2, 'Kite', 1, 5);`);
   before.close();
 
   const db = openDatabase(old);
   assert.deepEqual({ ...db.get(`SELECT name, invite FROM families`) }, { name: "Our family", invite: "oldcode" });
   assert.equal(db.get(`SELECT COUNT(*) AS n FROM memberships`).n, 2);
-  assert.equal(db.get(`SELECT reserved_by FROM items`).reserved_by, 1);
+  assert.deepEqual({ ...db.get(`SELECT reserved_by, delivered_at, given_at FROM items`) }, { reserved_by: 1, delivered_at: 5, given_at: null });
   db.close();
   openDatabase(old).close(); // Opening again changes nothing.
   assert.equal(readdirSync(old).filter((f) => f.startsWith("before-update-2-")).length, 1);
@@ -246,9 +267,11 @@ test("scripts and styles get a new address with each version", async () => {
 test("removing someone frees what they had reserved", async () => {
   const hug = (await listOf("cat", "ana")).find((i) => i.name === "Hug");
   await people.cat("POST", `items/${hug.id}/reserve`);
+  await people.cat("POST", `items/${hug.id}/delivered`);
   assert.equal((await people.ana("DELETE", `members/${people.cat.id}`)).status, 200);
   assert.equal((await people.cat("GET", "family")).status, 401);
   assert.equal((await listOf("ben", "ana")).find((i) => i.id === hug.id).status, "open");
+  assert.equal((await people.ana("GET", `items/${hug.id}/bought`)).body.bought, false);
 });
 
 test("other sites can't act for you, and password guessing is slowed", async () => {
@@ -256,6 +279,12 @@ test("other sites can't act for you, and password guessing is slowed", async () 
   const guesser = client();
   for (let i = 0; i < 10; i++) assert.equal((await guesser("POST", "login", { username: "ana", password: pw("0") })).status, 401);
   assert.equal((await guesser("POST", "login", { username: "ana", password: pw("z") })).status, 429);
+});
+
+test("the Christmas list starts fresh each October", () => {
+  assert.equal(christmasSeasonStart(new Date(2026, 11, 31)), new Date(2026, 9, 1).getTime());
+  assert.equal(christmasSeasonStart(new Date(2027, 0, 5)), new Date(2026, 9, 1).getTime());
+  assert.equal(christmasSeasonStart(new Date(2027, 9, 2)), new Date(2027, 9, 1).getTime());
 });
 
 test("birthday countdowns", () => {

@@ -30,3 +30,8 @@ export function birthdayCountdown(person, now) {
   if (next.days < 60) return `In ${next.days} days`;
   return `In ${Math.round(next.days / 30.44)} months`;
 }
+
+// Christmas gifts count from October 1 to the next, so the list starts fresh each year.
+export function christmasSeasonStart(now = new Date()) {
+  return new Date(now.getFullYear() - (now.getMonth() < 9 ? 1 : 0), 9, 1).getTime();
+}

@@ -29,12 +29,18 @@ export const GUIDE = [
     note: "The person can't see that it's reserved. The rest of the family sees \"Reserved\", but not that it was you. Changed your mind? Select Un-reserve and it opens up again.",
   },
   {
-    title: "After you give it",
+    title: "When the gift arrives at your place",
     steps: [
       "Open [Gifts to give](/gifts). Only you can see this page.",
-      "Once they have the gift, select Delivered.",
+      "Select Delivered next to the gift, and choose what it's for, like Christmas or a birthday.",
+      "It waits in your Delivered tab until you give it.",
+      "Once they've opened it, select Given. It then comes off their wishlist.",
     ],
-    note: "Wait until they've opened it: the item then shows as delivered on their list.",
+    note: "They aren't told that it was reserved or delivered. If they try to remove a delivered gift from their list, they're warned that someone already bought it.",
+  },
+  {
+    title: "Keep track of Christmas",
+    steps: ["The [Christmas tab](/gifts#christmas) lists everyone in your families, and checks off each person once you have a delivered gift labeled Christmas for them."],
   },
   {
     title: "If you're in more than one family",

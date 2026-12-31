@@ -72,6 +72,8 @@ section { display: grid; gap: .9rem; }
 .paper-zigzag { background: url(/papers/zigzag.svg); }
 .paper-confetti { background: url(/papers/confetti.svg); }
 .paper-waves { background: url(/papers/waves.svg); }
+.paper-sharks { background: url(/papers/sharks.svg); }
+.swatch.paper-sharks { background-size: 3.4rem auto !important; }
 .tag { position: relative; max-width: 100%; padding: .65rem 1.1rem .7rem 2.3rem; background: #fff; color: #1b2140; border-radius: 6px; clip-path: polygon(1rem 0, 100% 0, 100% 100%, 1rem 100%, 0 calc(100% - 1rem), 0 1rem); }
 .tag::before { content: ""; position: absolute; left: .85rem; top: calc(50% - .3rem); width: .6rem; height: .6rem; border-radius: 50%; background: #1b2140; }
 .tag p { color: #59607d; }
@@ -119,7 +121,14 @@ dd { font-weight: 600; }
 .people .check { display: flex; gap: .5rem; align-items: center; min-height: 2.75rem; padding-right: .5rem; font-weight: 500; }
 .check input { width: 1.15rem; height: 1.15rem; min-height: 0; margin: 0; accent-color: var(--action); }
 .switch { display: flex; flex-wrap: wrap; gap: .5rem; }
-.switch button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--ground); }
+.switch a { min-height: 2.75rem; padding: .55rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); text-decoration: none; }
+nav.tabs { order: 0; width: auto; margin: 0; justify-content: flex-start; }
+.item-actions select { width: auto; }
+.checklist .item { flex-direction: row; justify-content: flex-start; align-items: center; }
+.checklist h3 a { color: inherit; }
+.tick { flex: none; display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border: 2px solid var(--line); border-radius: 50%; font-weight: 800; }
+.done .tick { background: var(--mine-ground); border-color: var(--mine); color: var(--mine); }
+.switch a[aria-current], .switch button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--ground); box-shadow: none; }
 summary { padding: .5rem 0; cursor: pointer; font-weight: 600; }
 
 button { min-height: 2.75rem; padding: .5rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); font: 600 1rem Figtree, system-ui, sans-serif; white-space: nowrap; cursor: pointer; }
@@ -164,5 +173,6 @@ dialog::backdrop { background: rgb(18 22 43 / .55); }
   nav a { padding-inline: .5rem; font-size: .95rem; }
   nav { order: 1; margin-left: -.6rem; }
   .item { flex-direction: column; align-items: stretch; }
+  .item-actions { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

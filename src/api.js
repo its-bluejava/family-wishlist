@@ -5,7 +5,11 @@ const SESSION_LENGTH = 90 * 86400_000;
 const FAILURE_WINDOW = 15 * 60_000;
 const MAX_FAILURES = 10;
 const MAX_BODY = 64 * 1024;
-const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves"];
+const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves", "sharks"];
+const OCCASIONS = [
+  "Christmas", "Hanukkah", "Birthday", "Valentine's Day", "Mother's Day", "Father's Day",
+  "Anniversary", "Wedding", "Graduation", "Other",
+];
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -74,8 +78,12 @@ const ROUTES = [
   ["DELETE", /^\/api\/items\/(\d+)$/, removeItem, "member"],
   ["POST", /^\/api\/items\/(\d+)\/reserve$/, reserveItem, "member"],
   ["POST", /^\/api\/items\/(\d+)\/release$/, releaseItem, "member"],
-  ["POST", /^\/api\/items\/(\d+)\/received$/, markReceived, "member"],
-  ["POST", /^\/api\/items\/(\d+)\/not-received$/, undoReceived, "member"],
+  ["POST", /^\/api\/items\/(\d+)\/delivered$/, markDelivered, "member"],
+  ["POST", /^\/api\/items\/(\d+)\/not-delivered$/, undoDelivered, "member"],
+  ["PUT", /^\/api\/items\/(\d+)\/occasion$/, setOccasion, "member"],
+  ["POST", /^\/api\/items\/(\d+)\/given$/, markGiven, "member"],
+  ["POST", /^\/api\/items\/(\d+)\/not-given$/, undoGiven, "member"],
+  ["GET", /^\/api\/items\/(\d+)\/bought$/, checkBought, "member"],
   ["GET", /^\/api\/gifts$/, getGifts, "member"],
   ["PUT", /^\/api\/me\/view$/, setView, "member"],
   ["POST", /^\/api\/invite\/lookup$/, lookupInvite, "anyone"],
@@ -431,7 +439,10 @@ function removeMember({ db, me, id }) {
   if (id === me.id) fail(400, "You can't remove yourself.");
   // Their wishlist and logins go too, and gifts they had reserved but not
   // given become available again (see the ON DELETE rules in db.js).
-  db.run(`DELETE FROM members WHERE id = ?`, id);
+  db.transaction(() => {
+    db.run(`UPDATE items SET reserved_by = NULL, delivered_at = NULL, occasion = '' WHERE reserved_by = ? AND given_at IS NULL`, id);
+    db.run(`DELETE FROM members WHERE id = ?`, id);
+  });
   return {};
 }
 
@@ -447,7 +458,7 @@ function getFamily({ db, me }) {
   const results = db.all(
     `SELECT m.*, COUNT(i.id) AS wishes, COUNT(i.id) - COUNT(i.reserved_by) AS available
      FROM members m
-     LEFT JOIN items i ON i.owner_id = m.id AND i.deleted_at IS NULL AND i.received_at IS NULL
+     LEFT JOIN items i ON i.owner_id = m.id AND i.deleted_at IS NULL AND i.given_at IS NULL
      WHERE m.id = ?1 OR m.id IN (
        SELECT member_id FROM memberships
        WHERE family_id IN (SELECT family_id FROM memberships WHERE member_id = ?1)
@@ -482,7 +493,7 @@ function getMember({ db, me, id }) {
         name: i.name,
         description: i.description,
         link: i.link,
-        received: i.received_at !== null,
+        given: i.given_at !== null,
         // Never sent to the list's owner. Others learn that an item is taken,
         // but not who took it.
         ...(!own && { status: i.reserved_by === null ? "open" : i.reserved_by === me.id ? "mine" : "taken" }),
@@ -505,16 +516,24 @@ function addItem({ db, body, me }) {
   return { body: { id } };
 }
 
-// Editing and removing answer the same way whether or not the item is
-// reserved, so the owner can't find out by trying.
+// Editing answers the same way whether or not the item is reserved or
+// delivered, so the owner can't find out by trying.
 function editItem({ db, body, me, id }) {
   const changed = db.run(
     `UPDATE items SET name = ?, description = ?, link = ?
-    WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND received_at IS NULL`,
+    WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND given_at IS NULL`,
     ...readItem(body), id, me.id,
   );
   if (!changed) fail(404, "That item is no longer on your list.");
   return {};
+}
+
+// Asked when an owner is about to remove an item. This is the only way they can
+// learn that someone bought it, and only once it has been delivered to the giver.
+function checkBought({ db, me, id }) {
+  const item = db.get(`SELECT delivered_at FROM items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL`, id, me.id);
+  if (!item) fail(404, "That item is no longer on your list.");
+  return { body: { bought: item.delivered_at !== null } };
 }
 
 function removeItem({ db, me, id }) {
@@ -532,7 +551,7 @@ function reserveItem({ db, me, id }) {
   // One statement checks and claims the item, so only one person can win.
   const changed = db.run(
     `UPDATE items SET reserved_by = ?
-    WHERE id = ? AND owner_id <> ? AND reserved_by IS NULL AND received_at IS NULL AND deleted_at IS NULL`,
+    WHERE id = ? AND owner_id <> ? AND reserved_by IS NULL AND given_at IS NULL AND deleted_at IS NULL`,
     me.id, id, me.id,
   );
   if (changed) return {};
@@ -550,24 +569,52 @@ function changeOwnReservation(db, sql, ...values) {
   return {};
 }
 
+// A gift moves from reserved, to delivered to the giver, to given.
 function releaseItem({ db, me, id }) {
   return changeOwnReservation(
     db,
-    `UPDATE items SET reserved_by = NULL WHERE id = ? AND reserved_by = ? AND received_at IS NULL`,
+    `UPDATE items SET reserved_by = NULL WHERE id = ? AND reserved_by = ? AND delivered_at IS NULL`,
     id, me.id,
   );
 }
-function markReceived({ db, me, id }) {
+function readOccasion(body) {
+  const occasion = body.occasion ?? "";
+  if (occasion !== "" && !OCCASIONS.includes(occasion)) fail(400, "Pick one of the occasions.");
+  return occasion;
+}
+function markDelivered({ db, body, me, id }) {
   return changeOwnReservation(
     db,
-    `UPDATE items SET received_at = ? WHERE id = ? AND reserved_by = ? AND received_at IS NULL`,
+    `UPDATE items SET delivered_at = ?, occasion = ? WHERE id = ? AND reserved_by = ? AND delivered_at IS NULL`,
+    Date.now(), readOccasion(body), id, me.id,
+  );
+}
+function undoDelivered({ db, me, id }) {
+  return changeOwnReservation(
+    db,
+    `UPDATE items SET delivered_at = NULL, occasion = ''
+     WHERE id = ? AND reserved_by = ? AND delivered_at IS NOT NULL AND given_at IS NULL`,
+    id, me.id,
+  );
+}
+function setOccasion({ db, body, me, id }) {
+  return changeOwnReservation(
+    db,
+    `UPDATE items SET occasion = ? WHERE id = ? AND reserved_by = ? AND delivered_at IS NOT NULL`,
+    readOccasion(body), id, me.id,
+  );
+}
+function markGiven({ db, me, id }) {
+  return changeOwnReservation(
+    db,
+    `UPDATE items SET given_at = ? WHERE id = ? AND reserved_by = ? AND delivered_at IS NOT NULL AND given_at IS NULL`,
     Date.now(), id, me.id,
   );
 }
-function undoReceived({ db, me, id }) {
+function undoGiven({ db, me, id }) {
   return changeOwnReservation(
     db,
-    `UPDATE items SET received_at = NULL WHERE id = ? AND reserved_by = ? AND received_at IS NOT NULL`,
+    `UPDATE items SET given_at = NULL WHERE id = ? AND reserved_by = ? AND given_at IS NOT NULL`,
     id, me.id,
   );
 }
@@ -576,17 +623,20 @@ function getGifts({ db, me }) {
   const results = db.all(
     `SELECT i.*, m.name AS owner_name, m.birth_month, m.birth_day, m.paper
     FROM items i JOIN members m ON m.id = i.owner_id
-    WHERE i.reserved_by = ? ORDER BY i.received_at DESC, i.id DESC`,
+    WHERE i.reserved_by = ? ORDER BY i.given_at DESC, i.id DESC`,
     me.id,
   );
   return {
     body: {
+      occasions: OCCASIONS,
       gifts: results.map((i) => ({
         id: i.id,
         name: i.name,
         description: i.description,
         link: i.link,
-        received: i.received_at !== null,
+        delivered: i.delivered_at !== null,
+        givenAt: i.given_at,
+        occasion: i.occasion,
         removed: i.deleted_at !== null,
         owner: {
           visible: canSee(db, me, i.owner_id),

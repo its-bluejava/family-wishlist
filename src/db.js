@@ -62,6 +62,11 @@ export const MIGRATIONS = [
 
   // Interests, for when someone needs gift ideas beyond the wishlist.
   `ALTER TABLE members ADD COLUMN general TEXT NOT NULL DEFAULT '';`,
+
+  // Reserved gifts are first delivered to the giver, then given.
+  `ALTER TABLE items RENAME COLUMN received_at TO delivered_at;
+   ALTER TABLE items ADD COLUMN given_at INTEGER;
+   ALTER TABLE items ADD COLUMN occasion TEXT NOT NULL DEFAULT '';`,
 ];
 
 export function openDatabase(dir = process.env.DATA_DIR ?? "data") {
