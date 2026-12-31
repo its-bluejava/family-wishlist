@@ -1,0 +1,610 @@
+import { api, passwordKey } from "./api.js";
+import { MONTHS, nextBirthday, birthdayDate, birthdayCountdown } from "./dates.js";
+
+const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves"];
+const main = document.getElementById("main");
+const header = document.getElementById("top");
+let me = null;
+let needsSetup = false;
+
+// ---------------------------------------------------------------- page building
+
+// Builds an element. Text is always added as text, never as HTML, so nothing
+// a family member types can run as code.
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value == null || value === false) continue;
+    if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    else if (key === "value") el.value = value;
+    else el.setAttribute(key, value === true ? "" : value);
+  }
+  el.append(...children.flat().filter((c) => c != null && c !== false));
+  return el;
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+let toastTimer;
+function toast(message, action) {
+  const box = document.getElementById("toast");
+  box.replaceChildren(h("span", {}, message));
+  if (action) {
+    box.append(h("button", { type: "button", onclick: () => { box.classList.remove("show"); action.run(); } }, action.label));
+  }
+  box.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.classList.remove("show"), action ? 8000 : 4000);
+}
+
+function field(label, input, hint) {
+  const id = `f-${input.name}`;
+  input.id = id;
+  if (hint) input.setAttribute("aria-describedby", `${id}-hint`);
+  return h("div", { class: "field" }, h("label", { for: id }, label), input, hint && h("p", { class: "hint", id: `${id}-hint` }, hint));
+}
+
+// A form that shows errors in place and blocks double submits.
+function form({ submit, onsubmit, cancel }, ...children) {
+  const error = h("p", { class: "error", role: "alert", hidden: true });
+  const button = h("button", { class: "primary" }, submit);
+  return h(
+    "form",
+    {
+      onsubmit: async (event) => {
+        event.preventDefault();
+        if (button.disabled) return;
+        error.hidden = true;
+        button.disabled = true;
+        try {
+          await onsubmit(Object.fromEntries(new FormData(event.target)), event.target);
+        } catch (e) {
+          error.textContent = e.message;
+          error.hidden = false;
+        } finally {
+          button.disabled = false;
+        }
+      },
+    },
+    ...children,
+    error,
+    h("div", { class: "actions" }, button, cancel && h("button", { type: "button", onclick: cancel }, "Cancel")),
+  );
+}
+
+function openDialog(title, build) {
+  const dialog = h("dialog", { "aria-labelledby": "dialog-title", onclose: () => dialog.remove() });
+  dialog.append(h("h2", { id: "dialog-title" }, title), ...[build(() => dialog.close())].flat());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function confirmDialog({ title, body, confirm, danger, run }) {
+  openDialog(title, (close) => {
+    const button = h("button", { class: danger ? "danger" : "primary", type: "button" }, confirm);
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      close();
+      await attempt(run);
+    });
+    return [h("p", {}, body), h("div", { class: "actions" }, button, h("button", { type: "button", onclick: close }, "Cancel"))];
+  });
+}
+
+async function attempt(run) {
+  try {
+    await run();
+  } catch (error) {
+    if (error.status === 401) return start();
+    toast(error.message);
+    await render({ keepPlace: true });
+  }
+}
+
+const paperBand = (paper, ...children) => h("div", { class: `paper paper-${paper}` }, ...children);
+const tag = (level, name, sub) => h("div", { class: "tag" }, h(level, {}, name), sub && h("p", {}, sub));
+
+function itemText(item) {
+  return h(
+    "div",
+    { class: "item-text" },
+    h("h3", {}, item.name),
+    item.description && h("p", { class: "description" }, item.description),
+    item.link &&
+      h("a", { class: "outside", href: item.link, target: "_blank", rel: "noopener noreferrer" },
+        `View on ${new URL(item.link).hostname.replace(/^www\./, "")}`),
+  );
+}
+
+// ---------------------------------------------------------------- navigation
+
+const ROUTES = [
+  [/^\/$/, familyPage],
+  [/^\/my-list$/, myListPage],
+  [/^\/gifts$/, giftsPage],
+  [/^\/settings$/, settingsPage],
+  [/^\/family\/(\d+)$/, memberPage],
+];
+
+function go(path) {
+  history.pushState(null, "", path);
+  return render();
+}
+
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("a[href^='/']");
+  if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  event.preventDefault();
+  go(link.getAttribute("href"));
+});
+window.addEventListener("popstate", () => render());
+
+function renderHeader() {
+  const links = [["/", "Family"], ["/my-list", "My list"], ["/gifts", "Gifts to give"], ["/settings", "Settings"]];
+  header.replaceChildren(
+    h("a", { class: "brand", href: "/" }, h("img", { src: "/icon.svg", alt: "", width: 28, height: 28 }), "Family Wishlists"),
+    ...(me
+      ? [h("nav", { "aria-label": "Main" }, links.map(([href, label]) =>
+          h("a", { href, "aria-current": location.pathname === href ? "page" : null }, label)))]
+      : []),
+  );
+}
+
+let renderCount = 0;
+async function render({ keepPlace = false } = {}) {
+  const current = ++renderCount;
+  document.querySelectorAll("dialog").forEach((d) => d.close());
+
+  let page;
+  let title;
+  try {
+    const path = location.pathname;
+    if (path === "/reset") [title, page] = await resetPage();
+    else if (!me) [title, page] = path === "/join" || needsSetup ? joinPage() : loginPage();
+    else {
+      if (path === "/join") history.replaceState(null, "", "/");
+      const route = ROUTES.map(([pattern, build]) => [location.pathname.match(pattern), build]).find(([m]) => m);
+      [title, page] = route
+        ? await route[1](...route[0].slice(1))
+        : ["Not found", [h("h1", {}, "There's nothing here"), h("p", {}, h("a", { href: "/" }, "Back to the family"))]];
+    }
+  } catch (error) {
+    if (error.status === 401) return start();
+    title = "Problem";
+    page = [
+      h("h1", {}, "That didn't load"),
+      h("p", {}, error.message),
+      h("button", { class: "primary", onclick: () => render() }, "Try again"),
+    ];
+  }
+  if (current !== renderCount) return; // The person has already moved on.
+  document.title = `${title} · Family Wishlists`;
+  renderHeader();
+  main.replaceChildren(...page.filter(Boolean));
+  if (!keepPlace) {
+    window.scrollTo(0, 0);
+    main.focus({ preventScroll: true });
+  }
+}
+const refresh = () => render({ keepPlace: true });
+
+async function start() {
+  try {
+    ({ me, needsSetup = false } = await api("GET", "state"));
+  } catch (error) {
+    main.replaceChildren(
+      h("h1", {}, "That didn't load"),
+      h("p", {}, error.message),
+      h("button", { class: "primary", onclick: start }, "Try again"),
+    );
+    return;
+  }
+  await render();
+}
+
+// ---------------------------------------------------------------- logging in
+
+const usernameInput = (props) =>
+  h("input", { name: "username", required: true, maxlength: 30, autocomplete: "username", autocapitalize: "none", spellcheck: "false", ...props });
+const newPasswordFields = () => [
+  field("Password", h("input", { name: "password", type: "password", required: true, minlength: 8, autocomplete: "new-password" }), "At least 8 characters."),
+  field("Password again", h("input", { name: "repeat", type: "password", required: true, autocomplete: "new-password" })),
+];
+function matchingPassword(values) {
+  if (values.password !== values.repeat) throw new Error("The two passwords don't match.");
+  return values.password;
+}
+
+function loginPage() {
+  return ["Log in", [
+    h("section", { class: "gate" },
+      paperBand("confetti", tag("h1", "Log in")),
+      form(
+        {
+          submit: "Log in",
+          onsubmit: async ({ username, password }) => {
+            ({ me } = await api("POST", "login", { username, key: await passwordKey(username, password) }));
+            await render();
+          },
+        },
+        field("Username", usernameInput()),
+        field("Password", h("input", { name: "password", type: "password", required: true, autocomplete: "current-password" })),
+      ),
+      h("p", { class: "hint" }, "New here, or forgot your password? Ask your family organizer for a link."),
+    ),
+  ]];
+}
+
+function joinPage() {
+  const invite = location.hash.slice(1);
+  if (!needsSetup && !invite) {
+    return ["Join", [
+      h("h1", {}, "You need an invite link"),
+      h("p", {}, "Ask your family organizer to send you theirs, or ", h("a", { href: "/" }, "log in"), " if you already have an account."),
+    ]];
+  }
+  return ["Create your account", [
+    h("section", { class: "gate" },
+      paperBand("confetti", tag("h1", needsSetup ? "Set up your family" : "Join the family")),
+      needsSetup && h("p", {}, "This first account is the organizer: you'll invite everyone else and can reset forgotten passwords."),
+      form(
+        {
+          submit: "Create account",
+          onsubmit: async (values) => {
+            const password = matchingPassword(values);
+            ({ me } = await api("POST", "signup", {
+              name: values.name,
+              username: values.username,
+              invite,
+              key: await passwordKey(values.username, password),
+            }));
+            needsSetup = false;
+            await go("/settings");
+            toast("You're in. Add your birthday and sizes next.");
+          },
+        },
+        field("Your name", h("input", { name: "name", required: true, maxlength: 60, autocomplete: "name" }), "What the family calls you, like Grandma or Sam."),
+        field("Username", usernameInput({ pattern: "[A-Za-z0-9._\\-]{2,30}" }), "You'll log in with this. Letters, numbers, dots and dashes, no spaces."),
+        ...newPasswordFields(),
+      ),
+      !needsSetup && h("p", { class: "hint" }, "Already have an account? ", h("a", { href: "/" }, "Log in")),
+    ),
+  ]];
+}
+
+async function resetPage() {
+  const token = location.hash.slice(1);
+  const { username, name } = await api("POST", "reset/lookup", { token });
+  return ["New password", [
+    h("section", { class: "gate" },
+      paperBand("confetti", tag("h1", "Choose a new password")),
+      h("p", {}, `Hi ${name}. Your username is `, h("strong", {}, username), "."),
+      form(
+        {
+          submit: "Save and log in",
+          onsubmit: async (values) => {
+            const password = matchingPassword(values);
+            ({ me } = await api("POST", "reset", { token, key: await passwordKey(username, password) }));
+            await go("/");
+          },
+        },
+        h("input", { type: "hidden", name: "username", autocomplete: "username", value: username }),
+        ...newPasswordFields(),
+      ),
+    ),
+  ]];
+}
+
+// ---------------------------------------------------------------- family
+
+async function familyPage() {
+  const { members } = await api("GET", "family");
+  const daysAway = (m) => nextBirthday(m)?.days ?? Infinity;
+  members.sort((a, b) => daysAway(a) - daysAway(b) || a.name.localeCompare(b.name));
+
+  return ["Family", [
+    h("h1", {}, "Family"),
+    h("p", { class: "lead" }, "Next birthday first."),
+    h("ul", { class: "gifts" }, members.map((m) => {
+      const own = m.id === me.id;
+      return h("li", {},
+        h("a", { class: "gift", href: own ? "/my-list" : `/family/${m.id}` },
+          paperBand(m.paper, tag("h2", own ? `${m.name} (you)` : m.name)),
+          h("div", { class: "gift-facts" },
+            m.birthMonth
+              ? h("p", {}, h("strong", {}, birthdayCountdown(m)), ` ${birthdayDate(m)}`)
+              : h("p", { class: "quiet" }, "No birthday added yet"),
+            h("p", { class: "quiet" },
+              m.wishes === 0 ? "Nothing on the list yet"
+                : own ? `${plural(m.wishes, "wish", "wishes")} on your list`
+                : m.available === 0 ? `${plural(m.wishes, "wish", "wishes")}, all reserved`
+                : `${plural(m.wishes, "wish", "wishes")}, ${m.available} still available`),
+          ),
+        ),
+      );
+    })),
+    members.length === 1 && me.isAdmin &&
+      h("p", {}, "It's just you so far. ", h("a", { href: "/settings" }, "Get the invite link"), " to bring in the rest of the family."),
+  ]];
+}
+
+function birthdayLine(person) {
+  if (!person.birthMonth) return "No birthday added yet";
+  const next = nextBirthday(person);
+  const turning = next.turning > 0 ? `, turning ${next.turning}` : "";
+  return `${birthdayDate(person)}${turning} · ${birthdayCountdown(person).toLowerCase()}`;
+}
+
+function sizeList(sizes) {
+  const rows = [["Shirt", sizes.shirt], ["Pants", sizes.pants], ["Shoe", sizes.shoe], ["Also", sizes.notes]].filter(([, v]) => v);
+  if (!rows.length) return h("p", { class: "quiet" }, "No sizes added yet.");
+  return h("dl", { class: "sizes" }, rows.map(([label, value]) => h("div", { class: label === "Also" ? "wide" : null }, h("dt", {}, label), h("dd", {}, value))));
+}
+
+async function memberPage(id) {
+  if (Number(id) === me.id) return myListPage();
+  const { member, items } = await api("GET", `members/${id}`);
+  const wishes = items.filter((i) => !i.received);
+  const received = items.filter((i) => i.received);
+
+  const act = (item, action, done) => () =>
+    attempt(async () => {
+      await api("POST", `items/${item.id}/${action}`);
+      await refresh();
+      done();
+    });
+  const reserve = (item) => act(item, "reserve", () => toast("Reserved. It's on your Gifts to give list."));
+  const release = (item) => act(item, "release", () => toast("No longer reserved."));
+
+  return [member.name, [
+    paperBand(member.paper, tag("h1", member.name, birthdayLine(member))),
+    h("section", {}, h("h2", {}, "Sizes"), sizeList(member.sizes)),
+    h("section", {},
+      h("h2", {}, "Wishlist"),
+      wishes.length
+        ? h("ul", { class: "items" }, wishes.map((item) =>
+            h("li", { class: `item ${item.status}` },
+              itemText(item),
+              h("div", { class: "item-actions" },
+                item.status === "open" && h("button", { class: "primary", onclick: reserve(item), "aria-label": `Reserve ${item.name}` }, "Reserve"),
+                item.status === "taken" && h("span", { class: "status" }, "Reserved"),
+                item.status === "mine" && [
+                  h("span", { class: "status mine" }, "Reserved by you"),
+                  h("button", { onclick: release(item), "aria-label": `Un-reserve ${item.name}` }, "Un-reserve"),
+                ],
+              ),
+            )))
+        : h("p", { class: "quiet" }, `${member.name} hasn't added anything yet.`),
+      wishes.length > 0 && h("p", { class: "hint" }, `${member.name} can't see what's reserved.`),
+    ),
+    receivedList(received),
+  ]];
+}
+
+const receivedList = (items) =>
+  items.length > 0 &&
+  h("details", {}, h("summary", {}, `Already received (${items.length})`), h("ul", { class: "plain" }, items.map((i) => h("li", {}, i.name))));
+
+// ---------------------------------------------------------------- my list
+
+function itemDialog(item) {
+  openDialog(item ? "Edit item" : "Add to your list", (close) =>
+    form(
+      {
+        submit: item ? "Save" : "Add item",
+        cancel: close,
+        onsubmit: async (values) => {
+          if (item) await api("PUT", `items/${item.id}`, values);
+          else await api("POST", "items", values);
+          await refresh();
+          toast(item ? "Saved." : "Added to your list.");
+        },
+      },
+      field("Name", h("input", { name: "name", required: true, maxlength: 120, autocomplete: "off", value: item?.name })),
+      field("Description", h("textarea", { name: "description", rows: 3, maxlength: 1000, value: item?.description }), "Color, size, or anything that helps someone get the right one."),
+      field("Link (optional)", h("input", { name: "link", inputmode: "url", maxlength: 2000, autocomplete: "off", placeholder: "https://", value: item?.link }), "From any store."),
+    ),
+  );
+}
+
+async function myListPage() {
+  const { items } = await api("GET", `members/${me.id}`);
+  const wishes = items.filter((i) => !i.received);
+  const remove = (item) =>
+    confirmDialog({
+      title: "Remove this item?",
+      body: `“${item.name}” will come off your list. Someone may already have it for you, since reservations are kept secret.`,
+      confirm: "Remove",
+      danger: true,
+      run: async () => {
+        await api("DELETE", `items/${item.id}`);
+        await refresh();
+        toast("Removed from your list.");
+      },
+    });
+
+  return ["My list", [
+    h("div", { class: "title-row" }, h("h1", {}, "My list"), h("button", { class: "primary", onclick: () => itemDialog() }, "Add item")),
+    wishes.length
+      ? h("ul", { class: "items" }, wishes.map((item) =>
+          h("li", { class: "item" },
+            itemText(item),
+            h("div", { class: "item-actions" },
+              h("button", { onclick: () => itemDialog(item), "aria-label": `Edit ${item.name}` }, "Edit"),
+              h("button", { onclick: () => remove(item), "aria-label": `Remove ${item.name}` }, "Remove")),
+          )))
+      : h("div", { class: "empty" }, h("p", {}, "Your list is empty. Add something you'd love, from any store or none at all.")),
+    wishes.length > 0 && h("p", { class: "hint" }, "The family can reserve things from your list. You won't see which, so it stays a surprise."),
+    receivedList(items.filter((i) => i.received)),
+  ]];
+}
+
+// ---------------------------------------------------------------- gifts I'm giving
+
+async function giftsPage() {
+  const { gifts } = await api("GET", "gifts");
+  const pending = gifts.filter((g) => !g.received);
+  const given = gifts.filter((g) => g.received);
+
+  const post = (gift, action) => api("POST", `items/${gift.id}/${action}`);
+  const received = (gift) =>
+    confirmDialog({
+      title: `Has ${gift.owner.name} received it?`,
+      body: `“${gift.name}” will move to the received section of ${gift.owner.name}'s list, where they can see it.`,
+      confirm: "Yes, received",
+      run: async () => {
+        await post(gift, "received");
+        await refresh();
+        toast("Marked as received.", {
+          label: "Undo",
+          run: () => attempt(async () => { await post(gift, "not-received"); await refresh(); }),
+        });
+      },
+    });
+  const release = (gift) => () =>
+    attempt(async () => { await post(gift, "release"); await refresh(); toast("No longer reserved."); });
+
+  // One group per person, next birthday first.
+  const people = [...new Map(pending.map((g) => [g.owner.id, g.owner])).values()].sort(
+    (a, b) => (nextBirthday(a)?.days ?? Infinity) - (nextBirthday(b)?.days ?? Infinity) || a.name.localeCompare(b.name),
+  );
+
+  return ["Gifts to give", [
+    h("h1", {}, "Gifts to give"),
+    h("p", { class: "lead" }, "Only you can see this page."),
+    !pending.length && h("div", { class: "empty" }, h("p", {}, "You haven't reserved anything. ", h("a", { href: "/" }, "Pick someone"), " and look through their list.")),
+    ...people.map((person) =>
+      h("section", {},
+        h("h2", { class: "person" }, h("span", { class: `swatch paper-${person.paper}` }), h("a", { href: `/family/${person.id}` }, person.name),
+          person.birthMonth && h("small", {}, `${birthdayDate(person)} · ${birthdayCountdown(person).toLowerCase()}`)),
+        h("ul", { class: "items" }, pending.filter((g) => g.owner.id === person.id).map((gift) =>
+          h("li", { class: "item" },
+            h("div", { class: "item-text" }, ...itemText(gift).childNodes,
+              gift.removed && h("p", { class: "notice" }, `${person.name} has since taken this off their list.`)),
+            h("div", { class: "item-actions" },
+              h("button", { class: "primary", onclick: () => received(gift), "aria-label": `Mark ${gift.name} as received` }, "Received"),
+              h("button", { onclick: release(gift), "aria-label": `Un-reserve ${gift.name}` }, "Un-reserve")),
+          ))),
+      )),
+    given.length > 0 &&
+      h("details", {}, h("summary", {}, `Gifts you've given (${given.length})`),
+        h("ul", { class: "plain" }, given.map((g) => h("li", {}, g.name, h("span", { class: "quiet" }, ` for ${g.owner.name}`))))),
+  ]];
+}
+
+// ---------------------------------------------------------------- settings
+
+function linkDialog(title, explanation, link) {
+  openDialog(title, (close) => {
+    const input = h("input", { name: "share", readonly: true, value: link, onfocus: (e) => e.target.select() });
+    return [
+      h("p", {}, explanation),
+      field("Link", input),
+      h("div", { class: "actions" },
+        h("button", { class: "primary", type: "button", onclick: async (e) => {
+          try {
+            await navigator.clipboard.writeText(link);
+            e.target.textContent = "Copied";
+          } catch {
+            input.focus();
+          }
+        } }, "Copy link"),
+        h("button", { type: "button", onclick: close }, "Done")),
+    ];
+  });
+}
+
+async function settingsPage() {
+  const s = me.sizes;
+  const sizeInput = (name, value) => h("input", { name, maxlength: 40, autocomplete: "off", value });
+  const month = h("select", { name: "birthMonth" }, h("option", { value: "" }, "Month"), MONTHS.map((m, i) => h("option", { value: String(i + 1) }, m)));
+  month.value = me.birthMonth ?? "";
+
+  const profile = form(
+    {
+      submit: "Save",
+      onsubmit: async (v) => {
+        ({ me } = await api("PUT", "me", {
+          name: v.name, birthMonth: v.birthMonth, birthDay: v.birthDay, birthYear: v.birthYear, paper: v.paper,
+          sizes: { shirt: v.shirt, pants: v.pants, shoe: v.shoe, notes: v.notes },
+        }));
+        toast("Saved.");
+      },
+    },
+    field("Name", h("input", { name: "name", required: true, maxlength: 60, value: me.name })),
+    h("fieldset", {}, h("legend", {}, "Birthday"),
+      h("div", { class: "row" },
+        field("Month", month),
+        field("Day", h("input", { name: "birthDay", inputmode: "numeric", pattern: "[0-9]{1,2}", value: me.birthDay })),
+        field("Year (optional)", h("input", { name: "birthYear", inputmode: "numeric", pattern: "[0-9]{4}", value: me.birthYear })))),
+    h("fieldset", {}, h("legend", {}, "Sizes"),
+      h("div", { class: "row" },
+        field("Shirt", sizeInput("shirt", s.shirt)),
+        field("Pants", sizeInput("pants", s.pants)),
+        field("Shoe", sizeInput("shoe", s.shoe))),
+      field("Other sizes", h("textarea", { name: "notes", rows: 2, maxlength: 500, value: s.notes }), "Ring, hat, dress, or a note like “size up in sweaters”.")),
+    h("fieldset", {}, h("legend", {}, "Your wrapping paper"),
+      h("div", { class: "papers" }, PAPERS.map((p) =>
+        h("label", { class: "paper-choice" }, h("input", { type: "radio", name: "paper", value: p, checked: p === me.paper }), h("span", { class: `swatch paper-${p}` }), p)))),
+  );
+
+  const password = form(
+    {
+      submit: "Change password",
+      onsubmit: async (values, element) => {
+        const next = matchingPassword(values);
+        await api("PUT", "me/password", {
+          key: await passwordKey(me.username, values.current),
+          newKey: await passwordKey(me.username, next),
+        });
+        element.reset();
+        toast("Password changed. Other devices are logged out.");
+      },
+    },
+    field("Current password", h("input", { name: "current", type: "password", required: true, autocomplete: "current-password" })),
+    ...newPasswordFields(),
+  );
+
+  return ["Settings", [
+    h("h1", {}, "Settings"),
+    h("section", {}, h("h2", {}, "About you"), profile),
+    me.isAdmin && (await organizerSection()),
+    h("section", {}, h("h2", {}, "Your account"),
+      h("p", {}, "You log in as ", h("strong", {}, me.username), "."),
+      h("details", {}, h("summary", {}, "Change password"), password),
+      h("button", { onclick: () => attempt(async () => { await api("POST", "logout"); me = null; await go("/"); }) }, "Log out")),
+  ]];
+}
+
+async function organizerSection() {
+  const { members } = await api("GET", "family");
+  const others = members.filter((m) => m.id !== me.id);
+  const showInvite = (code) =>
+    linkDialog("Invite link", "Send this to your family. Anyone who has it can create an account.", `${location.origin}/join#${code}`);
+
+  return h("section", {}, h("h2", {}, "Family organizer"),
+    h("div", { class: "actions" },
+      h("button", { class: "primary", onclick: () => attempt(async () => showInvite((await api("GET", "invite")).code)) }, "Get invite link"),
+      h("button", { onclick: () => confirmDialog({
+        title: "Replace the invite link?",
+        body: "The old link stops working. People who already joined aren't affected.",
+        confirm: "Replace link",
+        run: async () => showInvite((await api("POST", "invite")).code),
+      }) }, "Replace link")),
+    others.length > 0 && h("ul", { class: "people" }, others.map((m) =>
+      h("li", {}, h("span", {}, m.name),
+        h("button", { "aria-label": `Reset password for ${m.name}`, onclick: () => attempt(async () => {
+          const { token } = await api("POST", `members/${m.id}/reset`);
+          linkDialog(`Reset link for ${m.name}`, `Send this only to ${m.name}. It works once, within 3 days.`, `${location.origin}/reset#${token}`);
+        }) }, "Reset password"),
+        h("button", { "aria-label": `Remove ${m.name}`, onclick: () => confirmDialog({
+          title: `Remove ${m.name}?`,
+          body: `This deletes ${m.name}'s account and wishlist for good. Gifts others reserved for them disappear, and anything they had reserved opens up again.`,
+          confirm: "Remove",
+          danger: true,
+          run: async () => { await api("DELETE", `members/${m.id}`); await refresh(); toast(`${m.name} was removed.`); },
+        }) }, "Remove")))),
+  );
+}
+
+start();
