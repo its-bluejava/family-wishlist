@@ -230,6 +230,19 @@ test("updating a site from before families keeps everyone together", () => {
   rmSync(old, { recursive: true });
 });
 
+test("scripts and styles get a new address with each version", async () => {
+  const html = await (await fetch(BASE)).text();
+  const script = html.match(/src="(\/v\/\w+\/app\.js)"/)[1];
+  assert.match(html, /href="\/v\/\w+\/style\.css"/);
+  assert.equal((await fetch(BASE)).headers.get("cache-control"), "no-store");
+  for (const path of [script, script.replace("app.js", "api.js")]) {
+    const r = await fetch(BASE + path);
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get("cache-control"), /immutable/);
+  }
+  assert.equal((await fetch(BASE + script.replace(/v\/\w+/, "v/old"))).headers.get("cache-control"), "no-store");
+});
+
 test("removing someone frees what they had reserved", async () => {
   const hug = (await listOf("cat", "ana")).find((i) => i.name === "Hug");
   await people.cat("POST", `items/${hug.id}/reserve`);

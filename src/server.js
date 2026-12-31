@@ -37,12 +37,21 @@ const files = new Map(
     }),
 );
 
-function serveFile(request, response, path) {
+// Browsers and Cloudflare can hold on to old scripts and styles after an update.
+// So the page asks for them under an address that changes whenever they do.
+const version = createHash("sha256").update([...files.values()].map((f) => f.etag).join()).digest("hex").slice(0, 12);
+const page = files.get("/index.html");
+page.body = Buffer.from(page.body.toString().replace(/"\/(app\.js|style\.css)"/g, `"/v/${version}/$1"`));
+page.etag = `"${version}"`;
+
+function serveFile(request, response, address) {
+  const [, asked, name] = address.match(/^\/v\/(\w+)(\/.+)$/) ?? [];
+  const path = name ?? address;
   if (request.method !== "GET" && request.method !== "HEAD") return response.writeHead(405).end();
   // Addresses like /my-list are pages inside the app, so they get index.html.
   const file = files.get(path) ?? (extname(path) ? null : files.get("/index.html"));
   if (!file) return response.writeHead(404).end("Not found");
-  const headers = { "Content-Type": file.type, "Cache-Control": "no-cache", ETag: file.etag };
+  const headers = { "Content-Type": file.type, "Cache-Control": asked === version ? "public, max-age=31536000, immutable" : "no-store", ETag: file.etag };
   if (request.headers["if-none-match"]?.includes(file.etag)) return response.writeHead(304, headers).end();
   response.writeHead(200, { ...headers, "Content-Length": file.body.length }).end(request.method === "HEAD" ? undefined : file.body);
 }
