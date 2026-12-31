@@ -7,6 +7,9 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createServer } from "node:http";
+import { gzipSync } from "node:zlib";
+import { findPhotos, isPublicAddress, photoFromLink } from "../src/photos.js";
 import { MIGRATIONS, openDatabase } from "../src/db.js";
 import { christmasSeasonStart, comingUp, nextBirthday } from "../public/dates.js";
 
@@ -205,6 +208,83 @@ test("a gift that's not from the list is hidden from everyone else until it's gi
   await people.ben("POST", `items/${id}/not-given`);
   assert.equal((await people.ben("DELETE", `gifts/${id}`)).status, 200);
   assert.deepEqual(await views(), before);
+});
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+const photo = `data:image/png;base64,${PNG.toString("base64")}`;
+const photoStatus = async (who, id) => (await people[who]("GET", `items/${id}/photo`).catch(() => ({ status: 200 }))).status; // A photo isn't JSON.
+
+test("photos can be added, kept, replaced and removed, by those allowed to", async () => {
+  const { id } = (await people.ana("POST", "items", { name: "Lamp", photo })).body;
+  const seen = async () => (await listOf("cat", "ana")).find((i) => i.id === id).photo;
+  const first = await seen();
+  assert.match(first, new RegExp(`^/api/items/${id}/photo\\?v=\\w+$`));
+  assert.equal(await photoStatus("cat", id), 200);
+  assert.equal((await fetch(BASE + first)).status, 401);
+  assert.equal((await people.ana("PUT", `items/${id}`, { name: "Desk lamp" })).status, 200);
+  assert.equal(await seen(), first);
+  assert.equal((await people.cat("PUT", `items/${id}`, { name: "x", photo: null })).status, 404);
+  const svg = `data:image/png;base64,${Buffer.from("<svg onload=alert(1)>").toString("base64")}`;
+  for (const bad of [svg, "https://x.example/a.png", 5, ""]) assert.equal((await people.ana("PUT", `items/${id}`, { name: "x", photo: bad })).status, 400);
+  await people.ana("PUT", `items/${id}`, { name: "Lamp", photo });
+  assert.notEqual(await seen(), first);
+  await people.ana("PUT", `items/${id}`, { name: "Lamp", photo: null });
+  assert.equal(await seen(), null);
+  await people.ana("DELETE", `items/${id}`);
+
+  // A surprise's photo is as secret as the surprise.
+  const gift = (await people.ben("POST", "gifts", { ownerId: people.ana.id, name: "Shh", photo })).body.id;
+  assert.equal(await photoStatus("ben", gift), 200);
+  for (const who of ["ana", "cat"]) assert.equal(await photoStatus(who, gift), 404);
+  await people.ben("DELETE", `gifts/${gift}`);
+});
+
+test("photo lookups can't reach the home network", async () => {
+  for (const address of ["127.0.0.1", "10.0.0.5", "192.168.1.1", "172.20.0.2", "100.100.1.1", "169.254.169.254", "0.0.0.0", "::1", "::ffff:192.168.1.1", "fe80::1", "fd00::1", "2002:c0a8:101::1", "64:ff9b::a00:1", "nonsense"]) {
+    assert.equal(isPublicAddress(address), false, address);
+  }
+  for (const address of ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111"]) assert.equal(isPublicAddress(address), true, address);
+
+  let visits = 0;
+  const home = createServer((q, r) => { visits++; r.setHeader("Content-Type", "image/png"); r.end(PNG); }).listen(0);
+  await once(home, "listening");
+  const { port } = home.address();
+  for (const host of ["127.0.0.1", "localhost", "[::1]", "2130706433", "0x7f.1", "[::ffff:127.0.0.1]"]) {
+    assert.equal(await photoFromLink(`http://${host}:${port}/a.png`), null, host);
+    // Without the rule against unusual ports, the address check has to hold on its own.
+    assert.equal(await photoFromLink(`http://${host}:${port}/a.png`, (a) => isPublicAddress(a)), null, host);
+  }
+  assert.equal(visits, 0);
+  assert.equal((await people.ben("POST", "photo-from-link", { link: `${BASE}/icon.svg` })).body.photo, null);
+  assert.equal((await client()("POST", "photo-from-link", { link: "https://x.example" })).status, 401);
+  home.close();
+});
+
+test("photos are found on pages, through redirects, and only when they're real", async () => {
+  const pages = {
+    "/meta": `<meta content="/p.png?a=1&amp;b=2" property='og:image'>`,
+    "/fallback": `<meta property="og:image" content="/fake.png"><script type="application/ld+json">{"@graph":[{"@type":"Product","image":[{"url":"/p.png"}]}]}</script>`,
+    "/amazon": `<img alt="x" id="landingImage" data-old-hires="/p.png" src="/small.png">`,
+    "/none": `<h1>Nothing</h1>`,
+    "/svg": `<meta property="og:image" content="/fake.png">`,
+  };
+  const shop = createServer((q, r) => {
+    const path = q.url.split("?")[0];
+    if (path === "/p.png") return r.writeHead(200, { "Content-Type": "image/png" }).end(PNG);
+    if (path === "/fake.png") return r.writeHead(200, { "Content-Type": "image/png" }).end("<svg/>");
+    if (path === "/moved") return r.writeHead(302, { Location: "/meta" }).end();
+    if (path === "/loop") return r.writeHead(302, { Location: "/loop" }).end();
+    if (path === "/inward") return r.writeHead(302, { Location: "http://192.168.1.1/" }).end();
+    if (path === "/huge") return r.writeHead(200, { "Content-Type": "text/html", "Content-Encoding": "gzip" }).end(gzipSync(Buffer.alloc(20e6)));
+    r.writeHead(pages[path] ? 200 : 403, { "Content-Type": "text/html", "Content-Encoding": "gzip" }).end(gzipSync(pages[path] ?? ""));
+  }).listen(0, "127.0.0.1");
+  await once(shop, "listening");
+  const find = (path) => photoFromLink(`http://127.0.0.1:${shop.address().port}${path}`, (a) => a === "127.0.0.1");
+  for (const path of ["/meta", "/fallback", "/amazon", "/moved", "/p.png"]) assert.deepEqual((await find(path))?.data, PNG, path);
+  for (const path of ["/none", "/svg", "/loop", "/inward", "/huge", "/blocked"]) assert.equal(await find(path), null, path);
+  assert.deepEqual(findPhotos(pages["/meta"], "https://s.example/x"), ["https://s.example/p.png?a=1&b=2"]);
+  assert.deepEqual(findPhotos(`<meta property="og:image" content="javascript:alert(1)">`, "https://s.example"), []);
+  shop.close();
 });
 
 test("only owners change their items, and the giver keeps a removed one", async () => {

@@ -90,6 +90,8 @@ named `before-update-...db`.
 - The owner of a list is never told that something is reserved. Everyone else sees "Reserved", but not by whom.
 - A gift goes from reserved, to ready to give (the giver has it, and can label it with an occasion), to given.
   Only then does it leave the owner's wishlist. An owner who tries to remove a gift that is ready to give is warned that it was bought.
+- Pasting a link looks for a product photo there. Some stores block that, so people can also upload one. The server only
+  connects to public websites for this, never to addresses on your home network (see `src/photos.js`).
 - Givers can add gifts that aren't from a wishlist. Nobody else sees them until they're marked given.
 - Labels like Mom and Dad are private to whoever sets them. They add Mother's Day, Father's Day and
   Valentine's Day (US dates) to that person's Events. Partner also takes an anniversary date. The holidays are listed in `public/dates.js`.

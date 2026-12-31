@@ -1,10 +1,13 @@
 import { hashPassword, hashToken, passwordMatches, randomToken } from "./passwords.js";
+import { photoFromLink, photoType } from "./photos.js";
 import { createResetToken } from "./resets.js";
 
 const SESSION_LENGTH = 90 * 86400_000;
 const FAILURE_WINDOW = 15 * 60_000;
 const MAX_FAILURES = 10;
-const MAX_BODY = 64 * 1024;
+const MAX_BODY = 1024 * 1024; // Photos are shrunk in the browser before they are sent.
+const MAX_PHOTO = 600 * 1024;
+const PHOTO_LOOKUPS_PER_MINUTE = 20;
 const PAPERS = ["stripes", "dots", "checks", "zigzag", "confetti", "waves", "sharks"];
 const LABELS = ["mom", "dad", "partner"];
 const OCCASIONS = ["Christmas", "Birthday", "Valentine's Day", "Mother's Day", "Father's Day", "Anniversary", "Other"];
@@ -34,6 +37,11 @@ export async function handleApi(request, response, path, db) {
       result = { body: { error: "Something went wrong on the site. Try again in a moment." } };
     }
   }
+  if (result.photo) {
+    // The address changes with the photo, so browsers can keep it.
+    const headers = { "Content-Type": result.photo.type, "Cache-Control": "private, max-age=31536000, immutable" };
+    return response.writeHead(200, headers).end(result.photo.data);
+  }
   const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
   if (result.cookie) headers["Set-Cookie"] = result.cookie;
   response.writeHead(status, headers).end(JSON.stringify(result.body ?? { ok: true }));
@@ -45,7 +53,7 @@ async function readBody(request) {
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > MAX_BODY) fail(413, "That's too much text.");
+    if (size > MAX_BODY) fail(413, "That's too much to send at once.");
     chunks.push(chunk);
   }
   try {
@@ -74,6 +82,8 @@ const ROUTES = [
   ["PUT", /^\/api\/me$/, updateProfile, "member"],
   ["PUT", /^\/api\/me\/password$/, changePassword, "member"],
   ["POST", /^\/api\/items$/, addItem, "member"],
+  ["POST", /^\/api\/photo-from-link$/, findPhoto, "member"],
+  ["GET", /^\/api\/items\/(\d+)\/photo$/, getPhoto, "member"],
   ["PUT", /^\/api\/items\/(\d+)$/, editItem, "member"],
   ["DELETE", /^\/api\/items\/(\d+)$/, removeItem, "member"],
   ["POST", /^\/api\/items\/(\d+)\/reserve$/, reserveItem, "member"],
@@ -475,7 +485,7 @@ function getMember({ db, me, id }) {
   const member = getMemberRow(db, id);
   if (!member || !canSee(db, me, id)) fail(404, "That person isn't in your family here.");
   const results = db.all(
-    `SELECT * FROM items WHERE owner_id = ? AND deleted_at IS NULL AND (surprise = 0 OR given_at IS NOT NULL) ORDER BY id DESC`,
+    `SELECT *, ${PHOTO_VERSION} FROM items i WHERE owner_id = ? AND deleted_at IS NULL AND (surprise = 0 OR given_at IS NOT NULL) ORDER BY id DESC`,
     id,
   );
   const own = id === me.id;
@@ -487,6 +497,7 @@ function getMember({ db, me, id }) {
         name: i.name,
         description: i.description,
         link: i.link,
+        photo: photoAddress(i),
         given: i.given_at !== null,
         // Never sent to the list's owner. Others learn that an item is taken,
         // but not who took it.
@@ -535,24 +546,76 @@ const readItem = (body) => [
   readLink(body.link),
 ];
 
+// ---- photos
+
+const PHOTO_VERSION = `(SELECT version FROM photos WHERE item_id = i.id) AS photo_version`;
+const photoAddress = (item) => (item.photo_version ? `/api/items/${item.id}/photo?v=${item.photo_version}` : null);
+
+const lookups = new Map(); // Member id to the times of their recent lookups.
+async function findPhoto({ body, me }) {
+  const link = readLink(body.link);
+  if (!link) fail(400, "Add a link first.");
+  const recent = (lookups.get(me.id) ?? []).filter((t) => t > Date.now() - 60_000);
+  if (recent.length >= PHOTO_LOOKUPS_PER_MINUTE) fail(429, "That's a lot of links at once. Wait a minute, then try again.");
+  lookups.set(me.id, [...recent, Date.now()]);
+  const photo = await photoFromLink(link);
+  return { body: { photo: photo && `data:${photo.type};base64,${photo.data.toString("base64")}` } };
+}
+
+// Returns undefined to keep the current photo, or null to remove it.
+function readPhoto(value) {
+  if (value === undefined || value === null) return value;
+  const base64 = typeof value === "string" && value.match(/^data:image\/\w+;base64,([A-Za-z0-9+/=]+)$/)?.[1];
+  const data = Buffer.from(base64 || "", "base64");
+  const type = photoType(data);
+  if (!["image/jpeg", "image/png", "image/webp"].includes(type)) fail(400, "That photo couldn't be read. Try another one.");
+  if (data.length > MAX_PHOTO) fail(400, "That photo is too big.");
+  return { type, data };
+}
+function savePhoto(db, itemId, photo) {
+  if (photo === null) db.run(`DELETE FROM photos WHERE item_id = ?`, itemId);
+  if (photo) {
+    db.run(
+      `INSERT OR REPLACE INTO photos (item_id, version, type, data) VALUES (?, ?, ?, ?)`,
+      itemId, randomToken(6), photo.type, photo.data,
+    );
+  }
+}
+
+// Follows the same rules as the lists: whoever can see the item can see its photo.
+function getPhoto({ db, me, id }) {
+  const item = db.get(`SELECT * FROM items WHERE id = ?`, id);
+  const mine = item?.reserved_by === me.id;
+  const listed = item && item.deleted_at === null && (!item.surprise || item.given_at !== null) && canSee(db, me, item.owner_id);
+  const photo = (mine || listed) && db.get(`SELECT type, data FROM photos WHERE item_id = ?`, id);
+  return photo ? { photo } : fail(404, "No photo.");
+}
+
 function addItem({ db, body, me }) {
-  const { id } = db.get(
-    `INSERT INTO items (owner_id, name, description, link) VALUES (?, ?, ?, ?) RETURNING id`,
-    me.id, ...readItem(body),
-  );
-  return { body: { id } };
+  const item = readItem(body);
+  const photo = readPhoto(body.photo);
+  return db.transaction(() => {
+    const { id } = db.get(`INSERT INTO items (owner_id, name, description, link) VALUES (?, ?, ?, ?) RETURNING id`, me.id, ...item);
+    savePhoto(db, id, photo);
+    return { body: { id } };
+  });
 }
 
 // Editing answers the same way whether or not the item is reserved or
 // delivered, so the owner can't find out by trying.
 function editItem({ db, body, me, id }) {
-  const changed = db.run(
-    `UPDATE items SET name = ?, description = ?, link = ?
-    WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND given_at IS NULL AND surprise = 0`,
-    ...readItem(body), id, me.id,
-  );
-  if (!changed) fail(404, "That item is no longer on your list.");
-  return {};
+  const item = readItem(body);
+  const photo = readPhoto(body.photo);
+  return db.transaction(() => {
+    const changed = db.run(
+      `UPDATE items SET name = ?, description = ?, link = ?
+       WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND given_at IS NULL AND surprise = 0`,
+      ...item, id, me.id,
+    );
+    if (!changed) fail(404, "That item is no longer on your list.");
+    savePhoto(db, id, photo);
+    return {};
+  });
 }
 
 // Asked when an owner is about to remove an item. This is the only way they can
@@ -655,20 +718,31 @@ function readRecipient(db, me, ownerId) {
   return ownerId;
 }
 function addSurprise({ db, body, me }) {
-  const { id } = db.get(
-    `INSERT INTO items (owner_id, name, description, link, occasion, reserved_by, delivered_at, surprise)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1) RETURNING id`,
-    readRecipient(db, me, body.ownerId), ...readItem(body), readOccasion(body), me.id, Date.now(),
-  );
-  return { body: { id } };
+  const values = [readRecipient(db, me, body.ownerId), ...readItem(body), readOccasion(body), me.id, Date.now()];
+  const photo = readPhoto(body.photo);
+  return db.transaction(() => {
+    const { id } = db.get(
+      `INSERT INTO items (owner_id, name, description, link, occasion, reserved_by, delivered_at, surprise)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1) RETURNING id`,
+      ...values,
+    );
+    savePhoto(db, id, photo);
+    return { body: { id } };
+  });
 }
 function editSurprise({ db, body, me, id }) {
-  return changeOwnReservation(
-    db,
-    `UPDATE items SET owner_id = ?, name = ?, description = ?, link = ?, occasion = ?
-     WHERE id = ? AND reserved_by = ? AND surprise = 1 AND given_at IS NULL`,
-    readRecipient(db, me, body.ownerId), ...readItem(body), readOccasion(body), id, me.id,
-  );
+  const values = [readRecipient(db, me, body.ownerId), ...readItem(body), readOccasion(body)];
+  const photo = readPhoto(body.photo);
+  return db.transaction(() => {
+    changeOwnReservation(
+      db,
+      `UPDATE items SET owner_id = ?, name = ?, description = ?, link = ?, occasion = ?
+       WHERE id = ? AND reserved_by = ? AND surprise = 1 AND given_at IS NULL`,
+      ...values, id, me.id,
+    );
+    savePhoto(db, id, photo);
+    return {};
+  });
 }
 function removeSurprise({ db, me, id }) {
   return changeOwnReservation(
@@ -680,7 +754,7 @@ function removeSurprise({ db, me, id }) {
 
 function getGifts({ db, me }) {
   const results = db.all(
-    `SELECT i.*, m.name AS owner_name, m.birth_month, m.birth_day, m.paper
+    `SELECT i.*, ${PHOTO_VERSION}, m.name AS owner_name, m.birth_month, m.birth_day, m.paper
     FROM items i JOIN members m ON m.id = i.owner_id
     WHERE i.reserved_by = ? ORDER BY i.given_at DESC, i.id DESC`,
     me.id,
@@ -693,6 +767,7 @@ function getGifts({ db, me }) {
         name: i.name,
         description: i.description,
         link: i.link,
+        photo: photoAddress(i),
         delivered: i.delivered_at !== null,
         givenAt: i.given_at,
         occasion: i.occasion,

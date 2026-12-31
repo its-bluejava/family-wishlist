@@ -91,6 +91,13 @@ export const MIGRATIONS = [
   // These occasions and the grandparent label are no longer offered.
   `UPDATE items SET occasion = 'Other' WHERE occasion IN ('Hanukkah', 'Wedding', 'Graduation', 'Grandparents Day');
    DELETE FROM labels WHERE label = 'grandparent';`,
+
+  `CREATE TABLE photos (
+     item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+     version TEXT NOT NULL,
+     type TEXT NOT NULL,
+     data BLOB NOT NULL
+   );`,
 ];
 
 export function openDatabase(dir = process.env.DATA_DIR ?? "data") {

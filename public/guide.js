@@ -15,7 +15,7 @@ export const GUIDE = [
     steps: [
       "Open [My list](/my-list) and select Add item.",
       "Give it a name. A description helps people get the right color or size.",
-      "Paste a link if you have one. It can be from any store, or you can leave it out.",
+      "Paste a link if you have one, from any store. The site looks for a photo there. If it can't find one, select Upload a photo.",
     ],
     note: "You can edit or remove items whenever you like. You won't be told if something is reserved, so it stays a surprise.",
   },

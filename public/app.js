@@ -105,16 +105,107 @@ async function attempt(run) {
 const paperBand = (paper, ...children) => h("div", { class: `paper paper-${paper}` }, ...children);
 const tag = (level, name, sub) => h("div", { class: "tag" }, h(level, {}, name), sub && h("p", {}, sub));
 
-function itemText(item) {
+function itemText(item, ...notes) {
   return h(
     "div",
-    { class: "item-text" },
-    h("h3", {}, item.name),
-    item.description && h("p", { class: "description" }, item.description),
-    item.link &&
-      h("a", { class: "outside", href: item.link, target: "_blank", rel: "noopener noreferrer" },
-        `View on ${new URL(item.link).hostname.replace(/^www\./, "")}`),
+    { class: "item-main" },
+    item.photo && h("img", { class: "photo", src: item.photo, alt: "", loading: "lazy" }),
+    h("div", { class: "item-text" },
+      h("h3", {}, item.name),
+      item.description && h("p", { class: "description" }, item.description),
+      item.link &&
+        h("a", { class: "outside", href: item.link, target: "_blank", rel: "noopener noreferrer" },
+          `View on ${new URL(item.link).hostname.replace(/^www\./, "")}`),
+      ...notes),
   );
+}
+
+// Shrinks a photo before it's sent, which keeps pages quick and drops details
+// phones store in photos, like where they were taken.
+async function shrinkPhoto(blob) {
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(blob);
+  } catch {
+    throw new Error("That photo couldn't be read. Try a different one.");
+  }
+  const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
+  const canvas = h("canvas", { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)) });
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#fff"; // Behind see-through pictures.
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.82);
+}
+
+function dataToBlob(address) {
+  const [, type, base64] = address.match(/^data:([^;]+);base64,(.*)$/s);
+  return new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type });
+}
+
+// The link and photo part of an item's form. Pasting a link looks for a photo there.
+function linkAndPhoto(item) {
+  let photo; // undefined keeps what's saved, null removes it.
+  let latest = 0;
+  let working = Promise.resolve();
+  const link = h("input", { name: "link", inputmode: "url", maxlength: 2000, autocomplete: "off", placeholder: "https://", value: item?.link });
+  const picker = h("input", { type: "file", accept: "image/*", hidden: true });
+  const image = h("img", { class: "photo", alt: "The item's photo" });
+  const status = h("p", { class: "hint", role: "status" });
+  const find = h("button", { type: "button" }, "Find from link");
+  const choose = h("button", { type: "button", onclick: () => picker.click() }, "Upload a photo");
+  const remove = h("button", { type: "button" }, "Remove photo");
+
+  const show = (address, message = "") => {
+    image.hidden = remove.hidden = !address;
+    if (address) image.src = address;
+    status.textContent = message;
+  };
+  // Runs one job at a time as far as the person can tell: a newer one wins.
+  const update = (message, job) => {
+    const turn = ++latest;
+    status.textContent = message;
+    working = job().then(
+      (result) => {
+        if (turn !== latest) return;
+        if (result) show((photo = result));
+        else status.textContent = "No photo found there. Some stores block this, so you can upload one instead.";
+      },
+      (error) => { if (turn === latest) status.textContent = error.message; },
+    );
+  };
+  const search = () => {
+    if (!link.value.trim()) return void (status.textContent = "Paste a link first.");
+    update("Looking for a photo…", async () => {
+      const found = (await api("POST", "photo-from-link", { link: link.value })).photo;
+      return found && shrinkPhoto(dataToBlob(found));
+    });
+  };
+
+  let searched = link.value;
+  link.addEventListener("change", () => {
+    if (link.value === searched || !link.value.trim()) return;
+    searched = link.value;
+    search();
+  });
+  find.addEventListener("click", search);
+  picker.addEventListener("change", () => {
+    const [file] = picker.files;
+    if (file) update("Getting the photo ready…", () => shrinkPhoto(file));
+    picker.value = "";
+  });
+  remove.addEventListener("click", () => { latest++; show((photo = null)); });
+  show(item?.photo);
+
+  return {
+    fields: [
+      field("Link (optional)", link, "From any store. The site looks for a photo there."),
+      h("div", { class: "field", role: "group", "aria-label": "Photo" },
+        h("div", { class: "photo-field" }, image, h("div", { class: "actions" }, find, choose, remove)), picker, status),
+    ],
+    // Waits for a photo that's still on its way.
+    result: async () => { await working; return photo; },
+  };
 }
 
 // ---------------------------------------------------------------- navigation
@@ -514,21 +605,23 @@ const givenList = (items) =>
 // ---------------------------------------------------------------- my list
 
 function itemDialog(item) {
+  const extras = linkAndPhoto(item);
   openDialog(item ? "Edit item" : "Add to your list", (close) =>
     form(
       {
         submit: item ? "Save" : "Add item",
         cancel: close,
         onsubmit: async (values) => {
-          if (item) await api("PUT", `items/${item.id}`, values);
-          else await api("POST", "items", values);
+          const body = { ...values, photo: await extras.result() };
+          if (item) await api("PUT", `items/${item.id}`, body);
+          else await api("POST", "items", body);
           await refresh();
           toast(item ? "Saved." : "Added to your list.");
         },
       },
       field("Name", h("input", { name: "name", required: true, maxlength: 120, autocomplete: "off", value: item?.name })),
       field("Description", h("textarea", { name: "description", rows: 3, maxlength: 1000, value: item?.description }), "Color, size, or anything that helps someone get the right one."),
-      field("Link (optional)", h("input", { name: "link", inputmode: "url", maxlength: 2000, autocomplete: "off", placeholder: "https://", value: item?.link }), "From any store."),
+      ...extras.fields,
     ),
   );
 }
@@ -628,7 +721,7 @@ function giftsByPerson(gifts, actions) {
         person.birthMonth && h("small", {}, `${birthdayDate(person)} · ${birthdayCountdown(person).toLowerCase()}`)),
       h("ul", { class: "items" }, gifts.filter((g) => g.owner.id === person.id).map((gift) =>
         h("li", { class: "item" },
-          h("div", { class: "item-text" }, ...itemText(gift).childNodes,
+          itemText(gift,
             gift.surprise && h("p", { class: "quiet" }, "Not from their list"),
             gift.removed && h("p", { class: "notice" }, `${person.name} has since taken this off their list.`)),
           h("div", { class: "item-actions" }, actions(gift)),
@@ -670,6 +763,7 @@ const surpriseDialog = (occasions, gift) =>
       h("option", { value: "" }, "Choose someone"),
       people.map((p) => h("option", { value: String(p.id) }, p.name)));
     who.value = gift ? String(gift.owner.id) : "";
+    const extras = linkAndPhoto(gift);
     openDialog(gift ? "Edit gift" : "Add a gift", (close) => [
       !gift && h("p", {}, "For something that isn't on their list. Only you can see it until you give it."),
       form(
@@ -677,7 +771,7 @@ const surpriseDialog = (occasions, gift) =>
           submit: gift ? "Save" : "Add gift",
           cancel: close,
           onsubmit: async (values) => {
-            const body = { ...values, ownerId: Number(values.ownerId) };
+            const body = { ...values, ownerId: Number(values.ownerId), photo: await extras.result() };
             if (gift) await api("PUT", `gifts/${gift.id}`, body);
             else await api("POST", "gifts", body);
             await refresh();
@@ -687,7 +781,7 @@ const surpriseDialog = (occasions, gift) =>
         field("Who's it for?", who),
         field("Name", h("input", { name: "name", required: true, maxlength: 120, autocomplete: "off", value: gift?.name })),
         field("Notes (optional)", h("textarea", { name: "description", rows: 2, maxlength: 1000, value: gift?.description })),
-        field("Link (optional)", h("input", { name: "link", inputmode: "url", maxlength: 2000, autocomplete: "off", placeholder: "https://", value: gift?.link })),
+        ...extras.fields,
         field("What's it for?", occasionSelect(occasions, gift?.occasion ?? "")),
       ),
     ].filter(Boolean));

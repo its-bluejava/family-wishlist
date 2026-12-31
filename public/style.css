@@ -103,6 +103,9 @@ dd { font-weight: 600; }
 .items { background: var(--card); border-radius: 12px; box-shadow: var(--shadow); }
 .item { display: flex; gap: .75rem 1.5rem; align-items: center; justify-content: space-between; padding: 1rem 1.25rem; }
 .item + .item { border-top: 1px solid var(--line); }
+.item-main { display: flex; gap: 1rem; align-items: center; min-width: 0; }
+.photo { flex: none; width: 5rem; height: 5rem; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+.photo-field { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
 .item-text { display: grid; gap: .2rem; min-width: 0; }
 .description { white-space: pre-line; color: var(--quiet); }
 .item.taken h3 { color: var(--quiet); font-weight: 500; }
