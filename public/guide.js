@@ -34,7 +34,8 @@ export const GUIDE = [
   {
     title: "Split the cost of a gift",
     steps: [
-      "On someone's page, select Chip in next to the gift and enter how much. This is a promise, so you don't pay anything yet.",
+      "Open [Chip in](/chip-in) to see gifts that still need money, or select Chip in next to something on a person's list. Enter how much. This is a promise, so you don't pay anything yet.",
+      "To share the cost of something that isn't on their list, select Start a shared gift on the Chip in page. Add the price and how much you're putting in.",
       "Once the full amount is covered, whoever put in the most is picked to order it. Someone else can select I'll order it instead on their [Gifts to give](/gifts) page.",
       "The person ordering selects I've ordered it. Everyone else pays them back however you normally would, like Venmo or cash.",
       "The person who ordered checks off each person who has paid them back.",
@@ -57,7 +58,7 @@ export const GUIDE = [
       "Open [Ready to give](/gifts#ready) and select Add a gift that's not on a list.",
       "Choose who it's for, name it, and pick the occasion.",
     ],
-    note: "Nobody else can see it until you select Given.",
+    note: "Nobody else can see it until you select Given. If you turn on Let others chip in, it shows on the [Chip in](/chip-in) page for everyone except the person it's for.",
   },
   {
     title: "See what's coming up",

@@ -482,6 +482,57 @@ test("people can split the cost, and one of them orders", async () => {
   for (const item of [next, visitor]) await people.ana("DELETE", `items/${item}`);
 });
 
+test("a shared gift that's not on the list is open to everyone but the person it's for", async () => {
+  const before = { list: await listOf("ana", "ana"), pools: (await people.ana("GET", "pools")).body };
+  const start = (who, body) => people[who]("POST", "pools", { ownerId: people.ana.id, name: "Spa day", price: 200, amount: 50, ...body });
+  for (const bad of [{ price: "" }, { amount: "" }, { amount: 200 }, { ownerId: people.ben.id }]) assert.equal((await start("ben", bad)).status, 400);
+  const photo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const { id, itemId } = (await start("ben", { photo })).body;
+  const poolFor = async (who) => (await people[who]("GET", "pools")).body.pools.find((p) => p.itemId === itemId);
+  const giftOf = async (who) => (await people[who]("GET", "gifts")).body.gifts.find((g) => g.itemId === itemId);
+  const call = async (who, method, path, body) => (await people[who](method, path, body)).status;
+
+  // Ana can't find it, whatever they try.
+  const hidden = async () => {
+    assert.deepEqual(await listOf("ana", "ana"), before.list);
+    assert.deepEqual((await people.ana("GET", "pools")).body, before.pools);
+    assert.equal(await photoStatus("ana", itemId), 404);
+    assert.equal(await call("ana", "PUT", `items/${itemId}/contribution`, { amount: 5 }), 404);
+    assert.equal(await call("ana", "PUT", `items/${itemId}`, { name: "x" }), 404);
+    assert.equal(await call("ana", "GET", `items/${itemId}/bought`), 404);
+  };
+  await hidden();
+  assert.ok(!(await listOf("cat", "ana")).some((i) => i.id === itemId));
+  const cat = await poolFor("cat");
+  assert.deepEqual(cat.pool, { id, total: 20000, raised: 5000, left: 15000, mine: 0 });
+  assert.equal(await photoStatus("cat", itemId), 200);
+  assert.equal(await call("cat", "POST", `items/${itemId}/reserve`), 404);
+  assert.equal(await call("cat", "PUT", `pools/${id}/item`, { name: "x" }), 404);
+  assert.equal(await call("ben", "PUT", `pools/${id}/item`, { name: "Spa weekend" }), 200);
+  assert.equal(await call("ben", "PUT", `pools/${id}/total`, { total: 180 }), 200);
+  assert.deepEqual([(await poolFor("cat")).name, (await poolFor("cat")).price], ["Spa weekend", 18000]);
+
+  // Once it's covered it leaves the page, and goes through the usual steps.
+  assert.equal(await call("cat", "PUT", `items/${itemId}/contribution`, { amount: 130 }), 200);
+  assert.equal(await poolFor("ben"), undefined);
+  assert.equal((await giftOf("ben")).pool.orderer.name, "cat");
+  const gift = await giftOf("cat");
+  assert.equal(gift.delivered, false);
+  assert.equal(await call("cat", "DELETE", `gifts/${gift.id}`), 404);
+  assert.equal(await call("cat", "POST", `gifts/${gift.id}/delivered`), 200);
+  assert.equal(await call("cat", "POST", `gifts/${gift.id}/not-delivered`), 200);
+  await hidden();
+  await call("cat", "POST", `gifts/${gift.id}/delivered`);
+  await call("cat", "POST", `gifts/${gift.id}/given`);
+  assert.ok((await listOf("ana", "ana")).some((i) => i.id === itemId && i.given === 1));
+
+  // If the only person in pulls out, it's gone.
+  const second = (await start("ben", { name: "Balloon ride" })).body;
+  assert.equal(await call("ben", "DELETE", `items/${second.itemId}/contribution`), 200);
+  assert.equal((await people.ben("GET", "gifts")).body.gifts.some((g) => g.itemId === second.itemId), false);
+  assert.equal(await photoStatus("ben", second.itemId), 404);
+});
+
 test("removing someone who was chipping in leaves the others in place", async () => {
   const invite = (await people.ana("GET", "organizer")).body.families[0].invite;
   const join = async (username) => {

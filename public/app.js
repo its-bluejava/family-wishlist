@@ -220,6 +220,7 @@ const ROUTES = [
   [/^\/$/, familyPage],
   [/^\/my-list$/, myListPage],
   [/^\/gifts$/, giftsPage],
+  [/^\/chip-in$/, chipInPage],
   [/^\/settings$/, settingsPage],
   [/^\/family\/(\d+)$/, memberPage],
   [/^\/join$/, acceptInvitePage],
@@ -240,7 +241,7 @@ document.addEventListener("click", (event) => {
 window.addEventListener("popstate", () => render());
 
 function renderHeader() {
-  const links = [["/", "Family"], ["/my-list", "My list"], ["/gifts", "Gifts to give"], ["/settings", "Settings"]];
+  const links = [["/", "Family"], ["/my-list", "My list"], ["/chip-in", "Chip in"], ["/gifts", "Gifts to give"], ["/settings", "Settings"]];
   header.replaceChildren(
     h("a", { class: "brand", href: "/" }, h("img", { src: "/icon.svg", alt: "", width: 28, height: 28 }), "Family Wishlists"),
     ...(me
@@ -314,7 +315,7 @@ let live;
 let outdated = false;
 let catchUpTimer;
 
-const livePage = () => ["/", "/my-list", "/gifts"].includes(location.pathname) || location.pathname.startsWith("/family/");
+const livePage = () => ["/", "/my-list", "/chip-in", "/gifts"].includes(location.pathname) || location.pathname.startsWith("/family/");
 function listen() {
   if (live && (!me || document.hidden)) {
     live.close();
@@ -886,7 +887,7 @@ function giftsByPerson(gifts, actions) {
         h("li", { class: "item" },
           itemText(gift,
             gift.surprise && h("p", { class: "quiet" }, "Not from their list"),
-            gift.pool && poolDetails(gift),
+            gift.pool?.people && poolDetails(gift),
             !gift.removed && gift.tooMany && !gift.givenAt &&
               h("p", { class: "notice" }, `${person.name} now wants ${gift.tooMany.wanted}, but the family has reserved ${gift.tooMany.reserved}.`),
             gift.removed && h("p", { class: "notice" }, `${person.name} has since taken this off their list.`)),
@@ -933,7 +934,7 @@ function poolActions(gift, haveIt) {
   const pullOut = () =>
     confirmDialog({
       title: "Pull out of this gift?",
-      body: `Your ${money(pool.mine)} goes back to being needed${pool.orderer ? ", and nobody orders it until it's covered again" : ""}.`,
+      body: gift.surprise && pool.people.length === 1 ? "You're the only one in, so this deletes the gift." : `Your ${money(pool.mine)} goes back to being needed${pool.orderer ? ", and nobody orders it until it's covered again" : ""}.`,
       confirm: "Pull out",
       danger: true,
       run: async () => { await api("DELETE", `items/${gift.itemId}/contribution`); await refresh(); toast("You're no longer chipping in."); },
@@ -961,6 +962,7 @@ function poolActions(gift, haveIt) {
       named("I'll order it instead", { onclick: () => changeGroup(`pools/${pool.id}/orderer`, {}, "You're now the one ordering it.", "POST") }),
     !pool.orderer && !gift.removed && named("Change amount", { onclick: () => chipInDialog(gift, pool) }),
     !pool.orderer && !gift.removed && named("Change total", { onclick: changeTotal }),
+    gift.surprise && !pool.locked && named("Edit", { onclick: () => surpriseDialog({ gift }) }),
     !pool.locked && named("Pull out", { onclick: pullOut }),
   ];
 }
@@ -991,7 +993,8 @@ function reservedTab(gifts, occasions) {
 }
 
 // Adds or edits a gift that isn't from anyone's list.
-const surpriseDialog = (occasions, gift) =>
+// It can be a shared one, which others find on the Chip in page.
+const surpriseDialog = ({ occasions, gift, shared = false }) =>
   attempt(async () => {
     const people = (await api("GET", "family")).members.filter((m) => m.id !== me.id);
     if (!people.length) return toast("There's nobody else in your family here yet.");
@@ -1000,28 +1003,68 @@ const surpriseDialog = (occasions, gift) =>
       people.map((p) => h("option", { value: String(p.id) }, p.name)));
     who.value = gift ? String(gift.owner.id) : "";
     const extras = linkAndPhoto(gift);
+
+    const intro = h("p", {});
+    const share = h("input", { type: "checkbox", id: "f-share" });
+    share.checked = shared;
+    const price = moneyInput("price");
+    const amount = moneyInput("amount");
+    const cost = h("div", { class: "row" }, field("Price", price), field("Your part", amount));
+    const occasion = !gift?.pool && field("What's it for?", occasionSelect(occasions, gift?.occasion ?? ""));
+    const update = () => {
+      cost.hidden = !share.checked;
+      price.required = amount.required = share.checked;
+      if (occasion) occasion.hidden = share.checked;
+      intro.textContent = share.checked
+        ? "For something that isn't on their list. Everyone who can see them can chip in, but they can't see it."
+        : "For something that isn't on their list. Only you can see it until you give it.";
+    };
+    share.addEventListener("change", update);
+    update();
+
     openDialog(gift ? "Edit gift" : "Add a gift", (close) => [
-      !gift && h("p", {}, "For something that isn't on their list. Only you can see it until you give it."),
+      !gift && intro,
       form(
         {
           submit: gift ? "Save" : "Add gift",
           cancel: close,
           onsubmit: async (values) => {
             const body = { ...values, ownerId: Number(values.ownerId), photo: await extras.result() };
-            if (gift) await api("PUT", `gifts/${gift.id}`, body);
-            else await api("POST", "gifts", body);
+            if (gift?.pool) await api("PUT", `pools/${gift.pool.id}/item`, body);
+            else if (gift) await api("PUT", `gifts/${gift.id}`, body);
+            else await api("POST", share.checked ? "pools" : "gifts", body);
             await refresh();
-            toast(gift ? "Saved." : "Added to Ready to give.");
+            toast(gift ? "Saved." : share.checked ? "Added to Chip in, where others can join." : "Added to Ready to give.");
           },
         },
-        field("Who's it for?", who),
+        !gift?.pool && field("Who's it for?", who),
         field("Name", h("input", { name: "name", required: true, maxlength: 120, autocomplete: "off", value: gift?.name })),
         field("Notes (optional)", h("textarea", { name: "description", rows: 2, maxlength: 1000, value: gift?.description })),
+        !gift && h("div", { class: "field" }, h("label", { class: "check", for: "f-share" }, share, "Let others chip in")),
+        !gift && cost,
         ...extras.fields,
-        field("What's it for?", occasionSelect(occasions, gift?.occasion ?? "")),
+        occasion,
       ),
     ].filter(Boolean));
   });
+
+// Gifts for other people that still need money, on their lists or not.
+async function chipInPage() {
+  const [{ pools }, { occasions }] = await Promise.all([api("GET", "pools"), api("GET", "gifts")]);
+  return ["Chip in", [
+    h("div", { class: "title-row" }, h("h1", {}, "Chip in"),
+      h("button", { class: "primary", onclick: () => surpriseDialog({ occasions, shared: true }) }, "Start a shared gift")),
+    h("p", { class: "lead" }, "Gifts that aren't fully covered yet. Nobody sees the ones for themselves."),
+    ...(pools.length
+      ? giftsByPerson(pools, (gift) => [
+          !gift.pool.mine && h("span", { class: "quiet" }, `${money(gift.pool.raised)} of ${money(gift.pool.total)} chipped in`),
+          gift.pool.mine
+            ? poolActions(gift)
+            : h("button", { class: "primary", onclick: () => chipInDialog(gift, gift.pool), "aria-label": `Chip in for ${gift.name}` }, "Chip in"),
+        ])
+      : [h("div", { class: "empty" }, h("p", {}, "Nothing needs chipping in right now. Start a shared gift, or select Chip in on something from ", h("a", { href: "/" }, "someone's list"), "."))]),
+  ]];
+}
 
 function readyTab(gifts, given, occasions) {
   const remove = (gift) =>
@@ -1048,14 +1091,14 @@ function readyTab(gifts, given, occasions) {
       toast(occasion ? `Labeled for ${occasion}.` : "Label removed.");
     });
   return [
-    h("div", { class: "actions" }, h("button", { type: "button", onclick: () => surpriseDialog(occasions) }, "Add a gift that's not on a list")),
+    h("div", { class: "actions" }, h("button", { type: "button", onclick: () => surpriseDialog({ occasions }) }, "Add a gift that's not on a list")),
     ...(gifts.length
       ? giftsByPerson(gifts, (gift) => gift.pool && !gift.pool.orderer.me ? [h("span", { class: "status" }, `${gift.pool.orderer.name} has it`)] : [
           occasionSelect(occasions, gift.occasion, { "aria-label": `Occasion for ${gift.name}`, onchange: label(gift) }),
           h("button", { class: "primary", onclick: () => give(gift), "aria-label": `Mark ${gift.name} as given` }, "Given"),
-          gift.surprise
+          gift.surprise && !gift.pool
             ? [
-                h("button", { onclick: () => surpriseDialog(occasions, gift), "aria-label": `Edit ${gift.name}` }, "Edit"),
+                h("button", { onclick: () => surpriseDialog({ occasions, gift }), "aria-label": `Edit ${gift.name}` }, "Edit"),
                 h("button", { onclick: () => remove(gift), "aria-label": `Delete ${gift.name}` }, "Delete"),
               ]
             : h("button", { onclick: () => changeGift(gift, "not-delivered", "Moved back to Reserved."), "aria-label": `Move ${gift.name} back to reserved` }, "Move back"),

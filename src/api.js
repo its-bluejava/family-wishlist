@@ -93,6 +93,9 @@ const ROUTES = [
   ["POST", /^\/api\/items\/(\d+)\/release$/, releaseItem, "member"],
   ["PUT", /^\/api\/items\/(\d+)\/contribution$/, chipIn, "member"],
   ["DELETE", /^\/api\/items\/(\d+)\/contribution$/, pullOut, "member"],
+  ["GET", /^\/api\/pools$/, getPools, "member"],
+  ["POST", /^\/api\/pools$/, startPool, "member"],
+  ["PUT", /^\/api\/pools\/(\d+)\/item$/, editPoolItem, "member"],
   ["PUT", /^\/api\/pools\/(\d+)\/total$/, setPoolTotal, "member"],
   ["POST", /^\/api\/pools\/(\d+)\/orderer$/, takeOverOrder, "member"],
   ["POST", /^\/api\/pools\/(\d+)\/ordered$/, markOrdered, "member"],
@@ -668,7 +671,8 @@ function getPhoto({ db, me, id }) {
      UNION SELECT 1 FROM contributions c JOIN pools p ON p.id = c.pool_id WHERE p.item_id = ?1 AND c.member_id = ?2`,
     id, me.id,
   );
-  const listed = item && item.deleted_at === null && (!item.surprise || item.given) && canSee(db, me, item.owner_id);
+  const listed = item && item.deleted_at === null && canSee(db, me, item.owner_id) &&
+    (!item.surprise || item.given || (item.collecting && item.owner_id !== me.id));
   const photo = (mine || listed) && db.get(`SELECT type, data FROM photos WHERE item_id = ?`, id);
   return photo ? { photo } : fail(404, "No photo.");
 }
@@ -775,9 +779,11 @@ function removeItem({ db, me, id }) {
 // ---------------------------------------------------------------- reservations
 
 // The item, if this person could give it.
-function giveableItem(db, me, id) {
+function giveableItem(db, me, id, { shared = false } = {}) {
   const item = getItem(db, id);
-  if (!item || item.surprise || item.deleted_at !== null || !canSee(db, me, item.owner_id)) fail(404, "That item was just taken off the list.");
+  // Someone trying their own off-list gifts has to get the same answer as if there were none.
+  if (item?.surprise && !shared && item.owner_id !== me.id && canSee(db, me, item.owner_id)) fail(404, "That gift isn't open for chipping in any more.");
+  if (!item || (item.surprise && (!shared || item.owner_id === me.id)) || item.deleted_at !== null || !canSee(db, me, item.owner_id)) fail(404, "That item was just taken off the list.");
   if (item.owner_id === me.id) fail(400, "You can't reserve something from your own list.");
   return item;
 }
@@ -840,7 +846,7 @@ function undoDelivered({ db, me, id }) {
     (_, owner) => giverChanged(me, owner),
     `UPDATE reservations SET delivered_at = NULL, occasion = ''
      WHERE id = ? AND member_id = ? AND delivered_at IS NOT NULL AND given_at IS NULL
-       AND (SELECT surprise FROM items WHERE id = item_id) = 0`,
+       AND ((SELECT surprise FROM items WHERE id = item_id) = 0 OR id IN (SELECT reservation_id FROM pools))`,
   );
 }
 function setOccasion({ db, body, me, id }) {
@@ -913,6 +919,12 @@ function describePool(db, me, pool) {
   };
 }
 
+// An off-list gift only exists for the people chipping in, so it goes with them.
+function dropPool(db, pool) {
+  db.run(`DELETE FROM pools WHERE id = ?`, pool.id);
+  db.run(`DELETE FROM items WHERE id = ? AND surprise = 1`, pool.item_id);
+}
+
 // Brings a pool in line with what's been promised, after any change to that.
 function settlePool(db, id) {
   const pool = db.get(`SELECT * FROM pools WHERE id = ?`, id);
@@ -922,10 +934,10 @@ function settlePool(db, id) {
     db.run(`DELETE FROM reservations WHERE id = ?`, pool.reservation_id);
     db.run(`UPDATE pools SET reservation_id = NULL, ordered_at = NULL WHERE id = ?`, id);
   }
-  if (!shares.length) db.run(`DELETE FROM pools WHERE id = ?`, id);
+  if (!shares.length) dropPool(db, pool);
   else if (full && !pool.reservation_id) {
     const orderer = shares.find((c) => c.member_id !== null);
-    if (!orderer) return void db.run(`DELETE FROM pools WHERE id = ?`, id);
+    if (!orderer) return dropPool(db, pool);
     const reservation = db.get(`INSERT INTO reservations (item_id, member_id) VALUES (?, ?) RETURNING id`, pool.item_id, orderer.member_id);
     db.run(`UPDATE pools SET reservation_id = ? WHERE id = ?`, reservation.id, id);
   }
@@ -944,13 +956,74 @@ function leavePools(db, memberId) {
   }
 }
 
+// Everything that still needs money, for people this person can see. Their own
+// gifts are left out, so they never learn about them.
+function getPools({ db, me }) {
+  const pools = db.all(
+    `SELECT p.id AS pool_id, i.*, ${PHOTO_VERSION}, m.name AS owner_name, m.birth_month, m.birth_day, m.paper
+     FROM pools p JOIN items i ON i.id = p.item_id JOIN members m ON m.id = i.owner_id
+     WHERE p.reservation_id IS NULL AND i.deleted_at IS NULL AND i.owner_id != ? ORDER BY p.id DESC`,
+    me.id,
+  );
+  return {
+    body: {
+      pools: pools.filter((i) => canSee(db, me, i.owner_id)).map((i) => ({
+        itemId: i.id,
+        name: i.name,
+        description: i.description,
+        link: i.link,
+        photo: photoAddress(i),
+        price: i.price,
+        surprise: !!i.surprise,
+        pool: describePool(db, me, db.get(`${ACTIVE_POOLS} AND p.id = ?`, i.pool_id)),
+        owner: { visible: true, id: i.owner_id, name: i.owner_name, paper: i.paper, birthMonth: i.birth_month, birthDay: i.birth_day },
+      })),
+    },
+  };
+}
+
+// Starts a shared gift that isn't from the person's list.
+function startPool({ db, body, me }) {
+  const values = [readRecipient(db, me, body.ownerId), ...readItem(body)];
+  const price = readMoney(body.price, "Price") ?? fail(400, "Add a price, so people know how much to chip in.");
+  const amount = readMoney(body.amount, "Your part") ?? fail(400, "Enter how much you're chipping in.");
+  if (amount >= price) fail(400, "Your part needs to be less than the price, so there's something left for others.");
+  const photo = readPhoto(body.photo);
+  const pool = db.transaction(() => {
+    const item = db.get(
+      `INSERT INTO items (owner_id, name, description, link, price, surprise) VALUES (?, ?, ?, ?, ?, 1) RETURNING id`,
+      ...values, price,
+    );
+    savePhoto(db, item.id, photo);
+    const pool = db.get(`INSERT INTO pools (item_id, total) VALUES (?, ?) RETURNING *`, item.id, price);
+    db.run(`INSERT INTO contributions (pool_id, member_id, amount) VALUES (?, ?, ?)`, pool.id, me.id, amount);
+    return pool;
+  });
+  poolChanged(db, pool, values[0]);
+  return { body: { id: pool.id, itemId: pool.item_id } };
+}
+
+// Anyone chipping in can fix the details of an off-list gift.
+function editPoolItem({ db, body, me, id }) {
+  const values = readItem(body);
+  const photo = readPhoto(body.photo);
+  return changePool({ db, me, id }, (pool) => {
+    if (isLocked(pool, pool.shares)) fail(409, "This gift was already ordered or paid for, so it can't change.");
+    if (!db.run(`UPDATE items SET name = ?, description = ?, link = ? WHERE id = ? AND surprise = 1`, ...values, pool.item_id))
+      fail(409, "Only the person whose list it's on can change that.");
+    savePhoto(db, pool.item_id, photo);
+  });
+}
+
 const LOCKED = "This gift was already ordered or paid for, so the amounts can't change.";
 
 function chipIn({ db, body, me, id }) {
   const amount = readMoney(body.amount, "The amount") ?? fail(400, "Enter how much you'd like to chip in.");
   const { pool, item } = db.transaction(() => {
-    const item = giveableItem(db, me, id);
-    let pool = db.get(`${ACTIVE_POOLS} AND p.item_id = ?`, id);
+    const pools = db.all(`${ACTIVE_POOLS} AND p.item_id = ?`, id);
+    // Off-list gifts are only open to others while they still need money.
+    const item = giveableItem(db, me, id, { shared: pools.some((p) => !p.reservation_id || myShare(db, p.id, me.id)) });
+    let [pool] = pools;
     if (!pool) {
       if (item.quantity - item.given - item.reserved <= 0) fail(409, "Someone else just reserved this one.");
       if (!item.split || item.quantity - item.given !== 1) fail(409, "This item isn't set up for chipping in any more.");
@@ -1009,6 +1082,7 @@ function setPoolTotal({ db, body, me, id }) {
     if (isLocked(pool, pool.shares)) fail(409, LOCKED);
     if (total < sum(pool.shares)) fail(400, `People already chipped in ${dollars(sum(pool.shares))}, so the total can't be less.`);
     db.run(`UPDATE pools SET total = ? WHERE id = ?`, total, id);
+    db.run(`UPDATE items SET price = ? WHERE id = ? AND surprise = 1`, total, pool.item_id);
     settlePool(db, id);
   });
 }
@@ -1074,7 +1148,7 @@ function addSurprise({ db, body, me }) {
 function ownSurprise(db, me, id) {
   const gift = db.get(
     `SELECT i.id FROM reservations r JOIN items i ON i.id = r.item_id
-     WHERE r.id = ? AND r.member_id = ? AND r.given_at IS NULL AND i.surprise = 1`,
+     WHERE r.id = ? AND r.member_id = ? AND r.given_at IS NULL AND i.surprise = 1 AND ${NOT_SHARED}`,
     id, me.id,
   );
   return gift?.id ?? fail(404, "That gift isn't on your list any more.");

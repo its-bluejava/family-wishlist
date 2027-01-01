@@ -93,6 +93,8 @@ named `before-update-...db`.
 - Open pages update by themselves when a list or reservation changes. The list's owner gets no signal about reservations.
 - Items with a price can be split. People promise amounts until it's covered, the biggest contributor is picked to order
   it, and they check off who has paid them back. The site never handles money.
+- The Chip in page lists gifts that still need money. They can be off-list gifts too, started with a price and a first
+  contribution. The person a gift is for never sees it there.
 - A gift goes from reserved, to ready to give (the giver has it, and can label it with an occasion), to given.
   Only then does it leave the owner's wishlist. An owner who tries to remove a gift that is ready to give is warned that it was bought.
 - Pasting a link looks for a product photo there. Some stores block that, so people can also upload one. The server only
